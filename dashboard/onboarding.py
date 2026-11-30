@@ -85,6 +85,7 @@ def _catalog_view() -> list:
             "key_console_url": ob.get("key_console_url"),
             "invite_code": ob.get("invite_code"),
             "invite": ob.get("invite"),
+            "poster": ob.get("poster"),
             "setup_note": ob.get("setup_note"),
         })
     return view

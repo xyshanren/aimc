@@ -37,12 +37,15 @@ import os
 MODEL_REGISTRY = {
     # --- deepseek 系 ---
     "deepseek-v4-pro": {
+        # 2026-11-30 官方公告: 版本升级 DeepSeek-V4-Pro-0813, 模型 ID 不变
         "tier": "T0", "family": "deepseek", "modality": "multimodal",
         "capabilities": ["reasoning", "code", "math", "long_context"],
         "context_length": 1048576,
         "group_priorities": {"tier:flagship": 110},
     },
     "deepseek-flash": {
+        # 2026-11-30 官方公告: 版本升级 DeepSeek-V4.1-Flash-1017, 模型 ID 不变
+        # (旧 deepseek-v4-flash 调用兼容但已下线, 由 Flash 按 Flash 价服务)
         "tier": "T0", "family": "deepseek", "modality": "multimodal",
         "capabilities": ["reasoning", "code", "math", "long_context"],
         "context_length": 1048576,
@@ -72,10 +75,20 @@ MODEL_REGISTRY = {
     },
     "glm-5.3": {
         # 2026-10-15 对齐生产: T1 -> T0 (智谱当前旗舰, 生产 flagship 成员)
-        "tier": "T0", "family": "glm", "modality": "text",
+        # 2026-11-30: GLM-5.4 上新为旗舰 (官方 11-26 换血), 5.3 降 T1/strong
+        "tier": "T1", "family": "glm", "modality": "text",
         "capabilities": ["reasoning", "code", "long_context"],
         "context_length": 131072,
-        "group_priorities": {"tier:flagship": 115},
+        "group_priorities": {"tier:strong": 108},
+    },
+    "glm-5.4": {
+        # 2026-11-30 上新: 智谱新旗舰 (Loop Transformer, 视觉理解, 1M ctx,
+        # 128K 输出)。coding plan 全档开放; API 按量价官方未列, 价行 0 元订阅口径。
+        # multimodal (视觉) → vision 组; T0 旗舰入 flagship
+        "tier": "T0", "family": "glm", "modality": "multimodal",
+        "capabilities": ["reasoning", "code", "long_context", "vision"],
+        "context_length": 1000000,
+        "group_priorities": {"tier:flagship": 100, "tier:vision": 90},
     },
     "glm-5.3-flash": {
         # 2026-10-15 二次校准 (用户拍板): T2 -> T1 — 5.3 系新一代不应低于
@@ -88,18 +101,40 @@ MODEL_REGISTRY = {
     # --- kimi 系 ---
     "kimi-k3": {
         # 2026-10-15 对齐生产: multimodal -> text (生产策展结论; 慢, 不入 vision 组)
-        "tier": "T0", "family": "kimi", "modality": "text",
-        "capabilities": ["reasoning", "code", "long_context"],
+        # 2026-11-30 官方文档: K3 系均原生多模态 (文/图/视频输入) — 5.4 同款判断,
+        # kimi-k3 升 multimodal 入 vision; 生产策展若不认可再把 modality 改回
+        "tier": "T0", "family": "kimi", "modality": "multimodal",
+        "capabilities": ["reasoning", "code", "long_context", "vision"],
         "context_length": 1048576,
-        "group_priorities": {"tier:flagship": 105},
+        "group_priorities": {"tier:flagship": 105, "tier:vision": 110},
+    },
+    "kimi-k3.1-pro": {
+        # 2026-11-30 上新: K3.1 系首个模型 (3T 参数旗舰, 视觉理解, 1M ctx,
+        # reasoning_effort low/high/max 默认 max); 官方价 13/68, 缓存命中 1.3
+        "tier": "T0", "family": "kimi", "modality": "multimodal",
+        "capabilities": ["reasoning", "code", "long_context", "vision"],
+        "context_length": 1048576,
+        "group_priorities": {"tier:flagship": 103, "tier:vision": 105},
+    },
+    "kimi-k3.1-pro-highspeed": {
+        # 2026-11-30 上新: K3.1 Pro 高速版 (约 2-3× 输出速度, 同价 2×);
+        # 官方价 26/136, 缓存命中 1.3
+        "tier": "T0", "family": "kimi", "modality": "multimodal",
+        "capabilities": ["reasoning", "code", "long_context", "vision"],
+        "context_length": 1048576,
+        "group_priorities": {"tier:flagship": 106, "tier:vision": 106},
     },
     "moonshot-v1-128k": {
+        # 2026-11-30 官方定价页: moonshot-v1 全系已列 retired — registry 保留
+        # (存量价行直接路由), 不再入组
         "tier": "T1", "family": "kimi", "modality": "text",
+        "status": "deprecated",
         "capabilities": ["general", "long_context"],
         "context_length": 131072,
     },
     "moonshot-v1-32k": {
         "tier": "T2", "family": "kimi", "modality": "text",
+        "status": "deprecated",
         "capabilities": ["general"],
         "context_length": 32768,
     },
@@ -186,6 +221,19 @@ MODEL_REGISTRY = {
         "context_length": 131072,
         "group_priorities": {"tier:balanced": 100, "tier:vision-light": 105},
     },
+    # 2026-11-30 对齐生产 (生产价行已有, 11-27 上新入组 T2): catalog 补注册表条目
+    "sensenova-6.8-flash": {
+        "tier": "T2", "family": "sensenova", "modality": "multimodal",
+        "capabilities": ["general"],
+        "context_length": 131072,
+        "group_priorities": {"tier:balanced": 105, "tier:vision-light": 100},
+    },
+    "sensenova-u1.6-lite": {
+        "tier": "T2", "family": "sensenova", "modality": "multimodal",
+        "capabilities": ["general"],
+        "context_length": 131072,
+        "group_priorities": {"tier:vision-light": 110},
+    },
 }
 
 RAW_ALIASES = {
@@ -221,6 +269,7 @@ RAW_ALIASES = {
 #   setup_note: 可选, 配置额外要求 (如 minimax 必须填 base_url)
 #   invite: 注册链接是维护者邀请链接时写简短说明
 #   invite_code: 可选, 注册页不自动带出需手填的邀请码 (卡片展示+复制)
+#   poster: 可选, 营销活动海报 URL (卡片展示, 点击弹层放大)
 # ============================================================
 
 CHANNELS = [
@@ -238,23 +287,30 @@ CHANNELS = [
             "display": "商汤日日新 SenseNova",
             "tagline": "官方公测期免费调用",
             "description": (
-                "TokenPlan 官方页面明确「公测期完全免费开放」（60,000 积分/5 小时，"
-                "特殊模型除外）：公测期免费调用主力模型。共享吞吐限流，高峰期可能 429"
-                " — AIMC 会自动冷却重试，无需人工处理。"
-                "可用模型: sensenova-6.8-flash-lite / deepseek-flash / glm-5.2 / kimi-k3。"
+                "TokenPlan 官方页面明确「公测期完全免费开放」：公测期免费调用主力模型。"
+                "2026-10-27 起 Flash-Lite 消费返赠活动下线，积分池双轨：通用积分池滚动 "
+                "5 小时窗口 120,000 积分 + 周窗口 1,200,000 积分（额度翻倍）；"
+                "Flash-Lite 专属池 60,000/5h + 600,000/周。共享吞吐限流，高峰期可能 "
+                "429 — AIMC 会自动冷却重试，无需人工处理。"
+                "可用模型: sensenova-6.8-flash(-lite) / sensenova-u1.5(-fast/lite) / "
+                "u1.6-lite / deepseek-flash / glm-5.3 / kimi-k3。"
             ),
             "register_url": "https://platform.sensenova.cn/console/keys",
             "key_console_url": "https://platform.sensenova.cn/console/keys",
             "invite": None,
         },
         "prices": [
+            # 2026-11-30 对齐生产价行 (生产 11 月已换代): u1.6-lite 上新, glm-5.3
+            # 顶替 glm-5.2, 6.8-flash (非 lite) 上架; glm-5.2/deepseek-v4.1 已不在上游列表
             ("sensenova-6.8-flash-lite", "normal", "全天", 0.0, 0.0),
+            ("sensenova-6.8-flash", "normal", "全天", 0.0, 0.0),
             ("deepseek-flash", "normal", "全天", 0.0, 0.0),
             ("deepseek-v4-flash", "normal", "全天", 0.0, 0.0),
-            ("glm-5.2", "normal", "全天", 0.0, 0.0),
+            ("glm-5.3", "normal", "全天", 0.0, 0.0),
             ("kimi-k3", "normal", "全天", 0.0, 0.0),
             ("sensenova-u1.5-fast", "normal", "全天", 0.0, 0.0),
             ("sensenova-u1.5-lite", "normal", "全天", 0.0, 0.0),
+            ("sensenova-u1.6-lite", "normal", "全天", 0.0, 0.0),
         ],
     },
     {
@@ -358,8 +414,10 @@ CHANNELS = [
             "display": "DeepSeek 官方",
             "tagline": "高峰/闲时分段计价, 闲时半价",
             "description": (
-                "DeepSeek 官方 API：V4-Pro / V4-Flash 按时段计价（工作日高峰与"
-                "非高峰差一倍，周末全天闲时价），缓存命中输入再打折。充值后即用。"
+                "DeepSeek 官方 API：模型已升级至 DeepSeek-V4.1-Flash-1017 与 "
+                "DeepSeek-V4-Pro-0813（模型 ID 不变，仍为 deepseek-flash / "
+                "deepseek-v4-pro，网页端/APP/API 已同步切换）。按时段计价（工作日"
+                "高峰与非高峰差一倍，周末全天闲时价），缓存命中输入再打折，充值后即用。"
             ),
             "register_url": "https://platform.deepseek.com/",
             "key_console_url": "https://platform.deepseek.com/api_keys",
@@ -388,23 +446,33 @@ CHANNELS = [
         "onboarding": {
             "category": "paid",
             "display": "智谱 GLM BigModel",
-            "tagline": "GLM-5.3 系列, coding plan 积分制",
+            "tagline": "GLM-5.4/5.3 系列, coding plan 积分制",
             "description": (
-                "智谱开放平台：GLM-5.3 / GLM-5.3-Flash 为当前主力模型。"
+                "智谱开放平台：GLM-5.4 为当前旗舰（1M 上下文、Loop Transformer 架构、"
+                "新增视觉理解，Coding Plan 全档已开放），GLM-5.3 / GLM-5.3-Flash 为主力。"
                 "AIMC 统一使用 coding plan 端点（/api/coding/paas/v4）——注册后在"
                 "控制台开通 coding plan（Lite 档含免费积分：2000 积分/5h + 10000 积分/周，"
-                "仅限 GLM-5.3 系列）即可按订阅额度调用；目录中的 0 元价 = "
+                "含 GLM-5.4/5.3/5.3-Flash）即可按订阅额度调用；目录中的 0 元价 = "
                 "订阅额度内的边际成本口径，超出额度或未订阅部分按官方按量价计费。"
             ),
-            # 此为维护者邀请链接 (icode 参数已内嵌, 注册时自动带入)
-            "register_url": "https://www.bigmodel.cn/invite?icode=IP8%2F9yNirLDDdh5n3Kgz0Onfet45IvM%2BqDogImfeLyI%3D",
+            # 此为维护者「拼好模」组队邀请链接 (ic 参数已内嵌, 注册时自动带入)
+            "register_url": "https://www.bigmodel.cn/glm-coding?ic=HC57YUSRRY",
             "key_console_url": "https://bigmodel.cn/usercenter/profit-metric",
-            "invite": "此为维护者邀请链接, 你注册后维护者获得少量积分返利, 不影响你的权益",
-            "models_display": ["glm-5.3", "glm-5.3-flash"],
+            "invite": (
+                "「拼好模」组队邀请: 蹲队友拼 GLM Coding Plan 解锁更划算订阅 — "
+                "Work + Coding 一站完成深度调研/数据分析/代码落地等复杂任务。"
+                "此为维护者邀请链接, 注册后维护者获得少量返利, 不影响你的权益"
+            ),
+            # 拼好模活动海报 (560px 预缩图, 点击看板弹层放大)
+            "poster": "/static/glm-poster.png",
+            "models_display": ["glm-5.4", "glm-5.3", "glm-5.3-flash"],
         },
         "prices": [
             # 0 元 = coding plan 订阅边际成本口径 (与生产 glm_bigmodel 形态一致;
             # 未订阅/超额部分按官方按量价计费, 成本页以官方标价双轨估算)
+            # 2026-11-30: GLM-5.4 上新 — flagship 顶替 glm-5.3 (官方 11-26 换血同款),
+            # 5.3 降 strong; 5.4 按量价官方定价页未列 (API 待开放), 价行 0 元照旧
+            ("glm-5.4", "normal", "全天", 0.0, 0.0),
             ("glm-5.3", "normal", "全天", 0.0, 0.0),
             ("glm-5.3-flash", "normal", "全天", 0.0, 0.0),
             # 2026-10-15 新增: Lite 档免费模型 (与生产 ch2 价行一致; 4.7-flash 进 tier:light,
@@ -424,19 +492,24 @@ CHANNELS = [
         "onboarding": {
             "category": "paid",
             "display": "Kimi (Moonshot 开放平台)",
-            "tagline": "kimi-k3 系列 + 长上下文",
+            "tagline": "kimi-k3.1-pro / k3 系列, 视觉 + 1M 上下文",
             "description": (
-                "Moonshot 开放平台：当前主力为 kimi-k3 系列（原生多模态、1M 上下文），"
-                "另有 moonshot-v1-32k/128k 长上下文模型仍在售（按上下文档位计价）。"
-                "模型与价格以官方定价页为准。"
+                "Moonshot 开放平台：旗舰为 kimi-k3.1-pro（3 万亿参数、原生视觉理解、"
+                "1M 上下文，reasoning_effort 默认 max），另有高速版 k3.1-pro-highspeed"
+                "（约 2-3× 速度）与上代 kimi-k3。moonshot-v1 旧长上下文系列已列退役。"
+                "按量计费，K3 系自动上下文缓存（命中价约为输入价 1/10）。"
             ),
             "register_url": "https://platform.moonshot.cn/",
             "key_console_url": "https://platform.moonshot.cn/console/api-keys",
             "invite": None,
             # kimi-k3 不列: 本渠道无其价行 (kimi-k3 供给走 sensenova), 列出会误导路由可用性
-            "models_display": ["moonshot-v1-128k", "moonshot-v1-32k"],
+            "models_display": ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"],
         },
         "prices": [
+            # 2026-11-30 官方定价页核对 (每 MTok): K3.1 Pro 13/68 缓存命中 1.3;
+            # highspeed 26/136 命中 1.3; moonshot-v1 全系已列退役 (价行保留过渡)
+            ("kimi-k3.1-pro", "normal", "全天", 13.0, 68.0, 1.3),
+            ("kimi-k3.1-pro-highspeed", "normal", "全天", 26.0, 136.0, 1.3),
             ("moonshot-v1-128k", "normal", "全天", 6.0, 6.0),
             ("moonshot-v1-32k", "normal", "全天", 3.0, 3.0),
         ],

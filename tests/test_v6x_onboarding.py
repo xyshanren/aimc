@@ -184,9 +184,12 @@ def test_add_channel_creates_everything_and_flips_setup_done():
                     select(ModelGroupMember.group_id, ModelGroupMember.model_id)
                     .where(ModelGroupMember.is_active == 1)
                 )).all())
-                assert ("tier:flagship", "glm-5.3") in members
+                # 2026-11-30 GLM-5.4 上新: 5.3 降 T1/strong (5.4 只在 glm 官方渠道,
+                # siliconflow 按量渠道未上供 5.4 — 本测试走 siliconflow 种子)
+                assert ("tier:strong", "glm-5.3") in members
                 assert ("tier:strong", "glm-5.3-flash") in members
                 assert ("tier:vision", "glm-5.3-flash") in members
+                assert ("tier:flagship", "glm-5.4") not in members
                 assert ("tier:code", "kimi-k2.7-code") in members
                 assert ("tier:light", "qwen3-8b") in members
                 # 生产策展排除: deepseek-v3/qwen2.5-72b registry-only 不入组

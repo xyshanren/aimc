@@ -3900,6 +3900,9 @@ function _setupChannelCard(ch) {
             // JSON.stringify+&quot; 转义: invite_code 未来来自 PR 目录, 防 JS 字符串/属性逃逸
             + '<button class="btn btn-sm" style="font-size:11px;padding:2px 10px;" onclick="copyInviteCode(' + JSON.stringify(String(ch.invite_code)).replace(/"/g, '&quot;') + ', this)">复制</button>'
             + '<span style="font-size:11px;color:var(--text-muted);margin-left:6px;">注册页不自动带出时请手动填写</span></p>' : '')
+        + (ch.poster ? '<div style="margin:0 0 8px;"><img src="' + esc(ch.poster) + '" alt="活动海报" loading="lazy"'
+            + ' onclick="showPosterOverlay(\'' + esc(ch.poster) + '\')"'
+            + ' style="max-width:200px;max-height:260px;width:auto;border:1px solid var(--border, #333);border-radius:8px;cursor:zoom-in;display:block;"></div>' : '')
         + (ch.invite ? '<p style="font-size:11px;margin:0 0 6px;color:var(--text-muted);">ℹ ' + esc(ch.invite) + '</p>' : '')
         + (ch.setup_note ? '<p style="font-size:12px;margin:0 0 6px;color:var(--text-secondary);">⚠ ' + esc(ch.setup_note) + '</p>' : '')
         + '<p style="font-size:11px;margin:0 0 8px;color:var(--text-muted);">模型: ' + esc((ch.models || []).join(' / ')) + '</p>'
@@ -3916,6 +3919,20 @@ function _setupChannelCard(ch) {
 function _obMsg(key, text, ok) {
     const el = document.getElementById('ob-msg-' + key);
     if (el) { el.textContent = text; el.style.color = ok ? 'var(--success, #3fb950)' : 'var(--danger, #f85149)'; }
+}
+
+// 海报放大弹层 (初始化页渠道卡缩略图点击触发; 点任意处关闭)
+function showPosterOverlay(src) {
+    const ov = document.createElement('div');
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:9999;'
+        + 'display:flex;align-items:center;justify-content:center;cursor:zoom-out;';
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = '活动海报';
+    img.style.cssText = 'max-width:90vw;max-height:90vh;border-radius:8px;';
+    ov.appendChild(img);
+    ov.addEventListener('click', () => ov.remove());
+    document.body.appendChild(ov);
 }
 
 async function copyInviteCode(code, btn) {
