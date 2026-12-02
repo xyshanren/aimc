@@ -466,6 +466,74 @@ def test_select_best_channel_excludes_failed_pair():
     assert (other["account_id"], "test-model") != (first_account, "test-model")
 
 
+def test_phase2e_fallback_respects_exclude_pairs():
+    """Phase 2E fallback (2026-12-02 收口): fallback 渠道被本请求排除 → 链终止。
+
+    生产实录 (2026-12-02 16:40, tx-ai): qwen3-8b 400 (152k>131k) 排除
+    siliconflow 后, 精确/fuzzy 候选清空 → Phase 2E 经 _get_fallback_channel
+    取回同一渠道 + fuzzy 命中同一条价行 → 同一路径原样重选再撞 400。
+    修复后: 该场景必须 return None (链终止), 客户端回放上游真因。
+    """
+    from gateway.router import RouteEngine
+
+    engine = RouteEngine()
+    # 唯一渠道 = fallback 渠道 (priority 最低, 聚合平台形态)
+    engine._channels_cache = [
+        {
+            "id": 3, "name": "siliconflow_aggregator", "provider": "siliconflow",
+            "provider_type": "aggregator", "billing_mode": "pay_per_token",
+            "priority": 1, "api_key": "sk-mock",
+            "account_id": 3, "account_name": "siliconflow_01",
+            "quotas": [], "quota_total": None, "quota_used": 0,
+            "quota_remaining": None, "drop_params": [], "supports_prompt_cache": 0,
+            "disable_thinking_pass_through": 0, "disable_thinking_inject": 0,
+            "requires_reasoning_echo": 0, "auto_drop_params": 1,
+            "prices": [
+                {"model": "qwen3-8b", "raw_model_id": "Qwen/Qwen3-8B",
+                 "price_type": "normal", "time_range": "全天",
+                 "input_price": 0.0, "output_price": 0.0},
+            ],
+        },
+    ]
+    engine._registry_cache = {}
+
+    # 该 (渠道, 模型) 已被本请求先前失败排除
+    best = engine.select_best_channel(
+        "qwen3-8b", exclude_pairs={(3, "qwen3-8b")},
+    )
+    assert best is None, "fallback 渠道已被排除时必须链终止, 不能重撞同一路"
+
+
+def test_phase2e_fallback_unexcluded_still_works():
+    """Phase 2E 正常职责不受收口影响: 未被排除时 fuzzy 兜底照常工作。"""
+    from gateway.router import RouteEngine
+
+    engine = RouteEngine()
+    engine._channels_cache = [
+        {
+            "id": 3, "name": "siliconflow_aggregator", "provider": "siliconflow",
+            "provider_type": "aggregator", "billing_mode": "pay_per_token",
+            "priority": 1, "api_key": "sk-mock",
+            "account_id": 3, "account_name": "siliconflow_01",
+            "quotas": [], "quota_total": None, "quota_used": 0,
+            "quota_remaining": None, "drop_params": [], "supports_prompt_cache": 0,
+            "disable_thinking_pass_through": 0, "disable_thinking_inject": 0,
+            "requires_reasoning_echo": 0, "auto_drop_params": 1,
+            "prices": [
+                {"model": "qwen3-8b", "raw_model_id": "Qwen/Qwen3-8B",
+                 "price_type": "normal", "time_range": "全天",
+                 "input_price": 0.0, "output_price": 0.0},
+            ],
+        },
+    ]
+    engine._registry_cache = {}
+
+    best = engine.select_best_channel("qwen3-8b")
+    assert best is not None, "未被排除时 fuzzy 兜底照常返回渠道"
+    assert best["name"] == "siliconflow_aggregator"
+    assert best["_channel_model"] == "Qwen/Qwen3-8B", "body 替换仍用 raw_model_id"
+
+
 def _run(coro):
     """同步跑一个 coroutine (给 monkeypatch 后的 _spawn 用)。"""
     import asyncio

@@ -911,6 +911,17 @@ class RouteEngine:
             # (默认是聚合平台, 例如硅基流动: 1 个 key 通吃 100+ model)
             fallback = self._get_fallback_channel()
             if fallback and self._is_channel_usable(fallback):
+                # exclude_pairs 收口 (2026-12-02): fallback 渠道若与本请求先前失败
+                # 排除的 (渠道, 模型) 对相同 → 视同无可用渠道, 返回 None 链终止。
+                # 生产实录 (2026-12-02 16:40): qwen3-8b 400 (152k>131k) 排除
+                # siliconflow 后, 本分支经 fuzzy 命中同一条价行把同一路径原样重选,
+                # 再撞一次 400 — 违反"排除后每跳必然换路"约定 (V6.18 注释, :862)。
+                if (fallback.get("account_id"), model) in exclude_pairs:
+                    logger.warning(
+                        f"无可用渠道支持模型: {model} (fallback 渠道 "
+                        f"{fallback['name']} 已被本请求排除, 链终止)"
+                    )
+                    return None
                 # V4.6.4 增强 (2026-08-18): 模糊匹配, 把 upstream model name 传给 proxy
                 # - registry: glm-4.5v
                 # - siliconflow upstream: zai-org/GLM-4.5V
