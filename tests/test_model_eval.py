@@ -161,6 +161,46 @@ def test_grade_code_static():
     assert asyncio.run(grade_question(q, no_fn)).score < 1.0
 
 
+def test_grade_code_static_must_contain_any():
+    """修法不唯一的题用 must_contain_any — 回归: c3_bugfix 曾用 must_not_contain
+    把"加空值保护后保留原除法行"的正确修法误判为错 (2026-12-04 真实冒烟揪出)。"""
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "code_static", "must_compile": True,
+                      "must_contain": ["def average"],
+                      "must_contain_any": [["if not nums", "len(nums) == 0", "try:"]]})
+    guarded = ("```python\ndef average(nums):\n    if not nums:\n        return 0\n"
+               "    total = 0\n    for n in nums:\n        total += n\n"
+               "    return total / len(nums)\n```")
+    assert asyncio.run(grade_question(q, guarded)).score == 1.0
+    unguarded = ("```python\ndef average(nums):\n    total = 0\n    for n in nums:\n"
+                 "        total += n\n    return total / len(nums)\n```")
+    assert asyncio.run(grade_question(q, unguarded)).score < 1.0
+
+
+def test_bank_m1_accepts_red_family():
+    """m1_solid 纯红图实测答'珊瑚色' (红色系) — 正则须接受红色系同族色名。"""
+    from evaluation.graders import grade_question
+    from evaluation.question_bank import question_by_id
+    q = question_by_id("m1_solid")
+    assert q is not None
+    for ans in ("红色", "珊瑚色", "赤红"):
+        assert asyncio.run(grade_question(q, ans)).score == 1.0, ans
+    assert asyncio.run(grade_question(q, "蓝色")).score == 0.0
+
+
+def test_bank_c3_static_only_checks_structure():
+    """c3_bugfix: 保护形态不唯一 (实测 M4 每次写法不同) → 静态只验结构,
+    有没有空值保护交裁判 (2026-12-04 冒烟两次调整后的最终形态)。"""
+    from evaluation.graders import grade_question
+    from evaluation.question_bank import question_by_id
+    q = question_by_id("c3_bugfix")
+    guarded = ("```python\ndef average(nums):\n    if not nums:\n        return 0\n"
+               "    return sum(nums) / len(nums)\n```")
+    r = asyncio.run(grade_question(q, guarded, judge_fn=None))
+    # 静态部分满分 (0.3 权重), llm_judge 无裁判给 0 → 合成 0.3
+    assert abs(r.score - 0.3) < 1e-6
+
+
 def test_grade_llm_judge_with_fake_judge():
     from evaluation.graders import grade_question
     calls = {}

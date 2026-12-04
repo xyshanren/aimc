@@ -145,6 +145,11 @@ def _grade_code_static(spec: dict, output: str, judge_fn: Optional[Callable] = N
             add(False, f"ast.parse 失败: {e}")
     for token in spec.get("must_contain", []):
         add(token in code, f"包含 {token!r}")
+    # 任一命中即可的写法集合 (比 must_contain 松, 用于"修法不唯一"的题,
+    # 如空列表保护可以是 if not nums / len(nums)==0 / try-except 任一形态)
+    for group in spec.get("must_contain_any", []):
+        add(any(tok in code for tok in group),
+            f"包含其一 {list(group)}")
     for token in spec.get("must_not_contain", []):
         add(token not in code, f"不包含 {token!r}")
 

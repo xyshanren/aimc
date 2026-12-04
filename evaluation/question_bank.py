@@ -19,8 +19,10 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 
-# 2026-12-04.1: 首版题库 (16 题 / 5 维)
-BANK_VERSION = "2026-12-04.1"
+# 2026-12-04.3: c3_bugfix 二次调整 — 实测 M4 修法每次不同 (if not nums / len==0 / try / raise),
+#   字符串白名单再宽也漏 (一次冒烟里就没命中)。改为: 静态只验"是可运行代码 + 函数名对",
+#   "有没有空值保护"交 llm_judge 判 (开放题归裁判是 P1 既定原则)。
+BANK_VERSION = "2026-12-04.3"
 
 
 @dataclass(frozen=True)
@@ -161,15 +163,17 @@ _CODE = [
                 "    return total / len(nums)\n"
                 "```"),
         grader=[
-            {"type": "code_static", "weight": 0.4, "must_compile": True,
-             "must_contain": ["def average"], "must_not_contain": ["return total / len(nums)"]},
-            {"type": "llm_judge", "weight": 0.6,
+            # 静态只验"是可运行代码 + 函数名对"; 有没有空值保护交裁判
+            # (修法形态不唯一: if not nums / len==0 / try / raise 都对, 白名单必漏)
+            {"type": "code_static", "weight": 0.3, "must_compile": True,
+             "must_contain": ["def average"]},
+            {"type": "llm_judge", "weight": 0.7,
              "rubric": ("满分: 识别空列表时 len(nums)==0 会 ZeroDivisionError，并做空值保护 "
-                        "(返回 None/0/抛明确异常均可)。只把代码原样贴回给 0; "
-                        "识别了问题但修法引入新 bug 给 0.4。")},
+                        "(返回 None/0/抛明确异常均可)，其余分支保持原逻辑。"
+                        "只把代码原样贴回给 0; 识别了问题但修法引入新 bug 给 0.4。")},
         ],
         max_tokens=768,
-        notes="边界条件 bug 定位",
+        notes="边界条件 bug 定位 (保护形态不唯一 → 静态验结构, 保护交裁判)",
     ),
     Question(
         id="c4_output",
@@ -275,9 +279,11 @@ _MULTIMODAL = [
         weight=1.0,
         prompt="这张图是什么颜色？只输出颜色名。",
         image={"type": "solid", "color": "red"},
-        grader={"type": "regex", "pattern": r"红"},
+        # 纯红图实测 M4 答"珊瑚色" (红色系同族色名) — 本题考的是"看得见图 + 认得出色系",
+        # 不是色名精确度, 故放宽到红色系; 精确色名由 m2_quadrant (四象限排序) 覆盖。
+        grader={"type": "regex", "pattern": r"红|赤|朱|绯|珊瑚"},
         max_tokens=128,
-        notes="纯色图识别 (最小可用性验证)",
+        notes="纯色图识别 (最小可用性验证, 接受红色系同族色名)",
     ),
     Question(
         id="m2_quadrant",
