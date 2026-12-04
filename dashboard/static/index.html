@@ -539,6 +539,24 @@
                     <p class="loading">加载中…</p>
                 </div>
             </div>
+
+            <div class="card">
+                <div class="card-title">
+                    <span class="card-title-main">使用数据回流修正 <span class="card-title-sub">P3 — 用量证据 → 组/tier 调整建议（审批与「建议中心」同一流程）</span></span>
+                </div>
+                <div class="card-body">
+                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                        <button class="btn" id="eval-usage-run-btn" onclick="evalUsageRun()">生成建议</button>
+                        <span id="eval-usage-state" class="meta"></span>
+                    </div>
+                    <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">
+                        规则：成功率 &lt; 85% 且样本 ≥ 20 → 降档；成功率 ≥ 98% 且样本 ≥ 50 且评测定级更高 → 升档；fallback 实际扛流量的组 → 建议入组；30 天零用量的成员 → 建议移出。每周一 09:10 自动跑一次。
+                    </div>
+                    <div class="card-body scroll-y-420" id="eval-usage-list" style="padding-left:0;padding-right:0;">
+                        <div class="loading">加载中…</div>
+                    </div>
+                </div>
+            </div>
         </section>
 
     </main>

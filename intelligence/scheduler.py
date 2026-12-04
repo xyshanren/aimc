@@ -442,6 +442,18 @@ async def start_scheduler():
         replace_existing=True,
     )
 
+    # 评测 P3 (2026-12-04): 每周一 09:10 跑使用数据回流修正
+    # 与方案A 错开 10 分钟 (两者都读 usage_logs, 错峰避免同时压库);
+    # 产出同写 model_change_suggestions (based_on 标 source=usage_feedback),
+    # 建议中心审批 + apply_suggestions 应用流程完全复用。
+    scheduler.add_job(
+        _weekly_usage_feedback_task,
+        trigger=CronTrigger.from_crontab("10 9 * * 1"),  # 每周一 09:10
+        id="weekly_usage_feedback",
+        name="周建议生成 (评测P3 用量回流)",
+        replace_existing=True,
+    )
+
     # V4.9 (2026-08-25): Channel 智能探活 (基于 cooldown_manager.accounts_due_for_probe)
     # 替代 V4.8.7 P7 的「失败 → 60s 后路由重试」机制
     # 间隔: AIMC_HEALTH_PROBE_INTERVAL (默认 60s), 实际只探 needs_human=False 且到期的 account
@@ -1089,6 +1101,36 @@ async def _weekly_suggest_changes_task():
         logger.error("方案A: 周建议生成超时 (>120s)")
     except Exception as e:
         logger.error(f"方案A: 周建议生成异常: {e}", exc_info=True)
+
+
+async def _weekly_usage_feedback_task():
+    """评测 P3 (2026-12-04): 每周一 09:10 跑使用数据回流修正
+
+    产出 ModelChangeSuggestion (based_on.source=usage_feedback), 复用建议中心
+    审批 + apply_suggestions 应用。规则与阈值见 evaluation/usage_feedback.py。
+    """
+    try:
+        import subprocess
+        import sys as _sys
+        result = subprocess.run(
+            [_sys.executable, "-m", "evaluation.usage_feedback", "--apply"],
+            cwd=_PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if result.returncode == 0:
+            logger.info("评测P3: 用量回流建议生成完成 (--apply)")
+            for line in result.stdout.splitlines():
+                if "无使用数据回流建议" in line or "->" in line:
+                    logger.info(f"  {line.strip()}")
+        else:
+            logger.error(f"评测P3: 用量回流建议生成失败 (rc={result.returncode})")
+            logger.error(f"  stderr: {result.stderr[-500:]}")
+    except subprocess.TimeoutExpired:
+        logger.error("评测P3: 用量回流建议生成超时 (>180s)")
+    except Exception as e:
+        logger.error(f"评测P3: 用量回流建议生成异常: {e}", exc_info=True)
 
 
 # A-2 (2026-09-08): 盲区判定阈值 — 全部在采HTML源距最后变化检测超过此天数 → 失明

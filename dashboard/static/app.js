@@ -3333,6 +3333,58 @@ async function evalStart() {
     }
 }
 
+// ===== 评测 P3: 使用数据回流修正 (2026-12-04) =====
+async function loadEvalUsageSuggestions() {
+    const container = document.getElementById('eval-usage-list');
+    if (!container) return;
+    try {
+        const resp = await authFetch('/dashboard/api/eval/usage-suggestions?limit=50');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const items = data.items || [];
+        if (!items.length) {
+            container.innerHTML = '<p class="loading">暂无用量回流建议 — 点「生成建议」或等周一 09:10 自动跑</p>';
+            return;
+        }
+        const rows = items.map(s => {
+            const badge = s.status === 'pending' ? 'badge-warn' : (s.status === 'approved' || s.status === 'applied') ? 'badge-info' : '';
+            return '<tr>'
+                + '<td>#' + s.id + '</td>'
+                + '<td><b>' + esc(s.model_id) + '</b></td>'
+                + '<td>' + esc(s.change_type) + '</td>'
+                + '<td>' + esc(s.current_value || '—') + ' → ' + esc(s.suggested_value || '(移出)') + '</td>'
+                + '<td>' + (s.confidence !== null && s.confidence !== undefined ? Number(s.confidence).toFixed(2) : '—') + '</td>'
+                + '<td><span class="badge ' + badge + '">' + esc(s.status) + '</span></td>'
+                + '<td style="font-size:12px;max-width:420px">' + esc(s.reason || '') + '</td>'
+                + '<td>' + (s.created_at || '').replace('T', ' ').slice(0, 19) + '</td>'
+                + '</tr>';
+        }).join('');
+        container.innerHTML = '<table><thead><tr>'
+            + '<th>#</th><th>模型</th><th>类型</th><th>变更</th><th>置信</th><th>状态</th><th>依据</th><th>时间</th>'
+            + '</tr></thead><tbody>' + rows + '</tbody></table>';
+    } catch (e) { console.warn('loadEvalUsageSuggestions failed:', e); }
+}
+
+async function evalUsageRun() {
+    const state = document.getElementById('eval-usage-state');
+    const btn = document.getElementById('eval-usage-run-btn');
+    if (btn) btn.disabled = true;
+    if (state) state.textContent = '生成中…';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/usage-suggestions/run', { method: 'POST' });
+        if (resp.ok) {
+            if (state) state.textContent = '已触发，完成后列表自动刷新';
+            setTimeout(loadEvalUsageSuggestions, 4000);
+        } else {
+            if (state) state.textContent = '触发失败: ' + resp.status;
+        }
+    } catch (e) {
+        if (state) state.textContent = '触发失败: ' + e;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 async function evalOpenDetail(runId) {
     const card = document.getElementById('eval-detail-card');
     const title = document.getElementById('eval-detail-title');
@@ -3593,7 +3645,7 @@ const PAGE_ROUTES = {
     ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测是低频人工动作, 列表 20s 轮询 (跑一轮约 2-5 分钟, 跑完自动出现);
     // 模型下拉与题库版本只在进页时加载 (配置类数据)。
-    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns], once: [loadEvalModels] },
+    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns, loadEvalUsageSuggestions], once: [loadEvalModels] },
 };
 
 let _currentPage = null;

@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.engine import get_session
+from db.engine import async_session_factory, get_session
 from db import crud
 from db.models import (
     Channel, Account, Promotion, UsageLog, PriceSnapshot,
@@ -4656,6 +4656,54 @@ async def eval_models():
         })
     return {"count": len(items), "items": items,
             "bank_version": BANK_VERSION, "question_count": len(QUESTIONS)}
+
+
+async def _run_usage_feedback_task() -> None:
+    """后台跑一轮 P3 用量回流建议 (只写 pending 建议, 人工审批后才生效)."""
+    from evaluation.usage_feedback import generate_suggestions
+    try:
+        hits = await generate_suggestions(apply=True)
+        logger.info("评测P3: 生成用量回流建议 %s 条", len(hits))
+    except Exception:
+        logger.exception("评测P3: 用量回流建议任务失败")
+
+
+@router.get("/api/eval/usage-suggestions")
+async def eval_usage_suggestions(
+    status: Optional[str] = Query(None, description="pending / approved / rejected / applied"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """P3 用量回流产生的组/tier 调整建议 (based_on.source=usage_feedback).
+
+    与方案A (model_cards 分数驱动) 共用 model_change_suggestions 表:
+    这里是"纯用量证据"那一路, 审批/应用走既有的 /api/suggestions 流程。
+    """
+    from evaluation.usage_feedback import SOURCE_TAG
+    stmt = (select(ModelChangeSuggestion)
+            .where(ModelChangeSuggestion.based_on.like(f"%{SOURCE_TAG}%"))
+            .order_by(ModelChangeSuggestion.id.desc()).limit(limit))
+    if status:
+        stmt = stmt.where(ModelChangeSuggestion.status == status)
+    async with async_session_factory() as session:
+        rows = list((await session.execute(stmt)).scalars().all())
+    return {"count": len(rows), "items": [{
+        "id": r.id,
+        "model_id": r.model_id,
+        "change_type": r.change_type,
+        "suggested_value": r.suggested_value,
+        "current_value": r.current_value,
+        "reason": r.reason,
+        "confidence": r.confidence,
+        "status": r.status,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    } for r in rows]}
+
+
+@router.post("/api/eval/usage-suggestions/run")
+async def eval_usage_suggestions_run():
+    """手动触发一轮 P3 用量回流建议 (fire-and-forget; 每周一 09:10 另有定时任务)."""
+    asyncio.create_task(_run_usage_feedback_task())
+    return {"status": "started"}
 
 
 @router.get("/api/eval/runs")
