@@ -40,6 +40,7 @@ from db.engine import async_session_factory
 from db.models import (
     ModelChangeSuggestion, ModelEvalRun, ModelGroup, ModelGroupMember, ModelRegistry, UsageLog,
 )
+from evaluation.scoring import TIER_ORDER  # 能力档序单一事实源 (P2 入组校验共用)
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +56,6 @@ DEAD_DAYS = 30                # 零用量天数 → 移出组成员
 MIN_MEMBER_AGE_DAYS = 7       # 成员加入不足此天数不判"死成员" (防误伤刚入组)
 MAX_SUGGESTIONS_PER_MODEL = 2
 
-TIER_ORDER = ["T0", "T1", "T2", "T3"]
 SOURCE_TAG = "usage_feedback"  # based_on JSON 里标记来源, 看板/查询据此区分
 
 # 供给侧失败 = 供给/额度/网络问题, 修好即恢复, **不能当能力证据降档**

@@ -71,6 +71,9 @@ TIER_THRESHOLDS: tuple[tuple[float, str], ...] = (
     (0.50, "T2"),
 )
 
+# 能力档序 (单一事实源: P2 入组校验与 P3 升降档规则都从这里取)
+TIER_ORDER = ["T0", "T1", "T2", "T3"]
+
 TIER_TO_GROUP = {"T0": "tier:flagship", "T1": "tier:strong",
                  "T2": "tier:balanced", "T3": "tier:light"}
 

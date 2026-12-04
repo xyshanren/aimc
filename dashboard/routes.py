@@ -4706,6 +4706,42 @@ async def eval_usage_suggestions_run():
     return {"status": "started"}
 
 
+@router.get("/api/eval/runs/{run_id}/group-plan")
+async def eval_run_group_plan(
+    run_id: int,
+    group: Optional[str] = None,
+    tier: Optional[str] = None,
+):
+    """P2 预检: 评测定级 → 入组预填值 + 检查清单 (只读, 不写库)."""
+    from evaluation.group_apply import PlanError, build_plan
+    async with async_session_factory() as session:
+        try:
+            return await build_plan(session, run_id, group=group, tier=tier)
+        except PlanError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/api/eval/runs/{run_id}/group-apply")
+async def eval_run_group_apply(run_id: int, body: dict):
+    """P2 人工确认后入组 (改 tier 可选) + 刷路由缓存.
+
+    body: {group?, tier?, priority?, activate_registry?}
+    前端必须先调 group-plan 展示预检, 由人点确认才 POST。
+    """
+    from evaluation.group_apply import PlanError, apply_plan
+    async with async_session_factory() as session:
+        try:
+            return await apply_plan(
+                session, run_id,
+                group=body.get("group") or None,
+                tier=body.get("tier") or None,
+                priority=int(body["priority"]) if body.get("priority") is not None else None,
+                activate_registry=bool(body.get("activate_registry")),
+            )
+        except PlanError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/api/eval/runs")
 async def eval_runs(
     model: Optional[str] = Query(None, description="按模型过滤"),

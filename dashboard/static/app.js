@@ -3385,6 +3385,94 @@ async function evalUsageRun() {
     }
 }
 
+// ===== 评测 P2: 按建议入组 (预检 + 人工确认) =====
+async function evalOpenGroupPlan(runId) {
+    const box = document.getElementById('eval-group-plan');
+    if (!box) return;
+    box.innerHTML = '<p class="loading">预检中…</p>';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/runs/' + runId + '/group-plan');
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}));
+            box.innerHTML = '<p class="badge badge-warn" style="display:inline-block">预检失败: '
+                + esc(err.detail || resp.status) + '</p>';
+            return;
+        }
+        const p = await resp.json();
+        const checks = (p.checks || []).map(c =>
+            '<li>' + (c.ok ? '✓' : '<b style="color:var(--color-danger)">✗</b>') + ' '
+            + esc(c.detail) + '</li>').join('');
+        const warns = (p.warnings || []).map(w =>
+            '<li style="color:var(--color-warning)">⚠ ' + esc(w) + '</li>').join('');
+        const needsActivate = (p.checks || []).some(c => c.key === 'registry' && !c.ok)
+            && p.current && p.current.registry_status && p.current.registry_status !== 'active';
+        box.innerHTML = '<div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:6px">'
+            + '<div style="font-size:12px;color:var(--text-secondary);margin-bottom:6px">'
+            + '评测建议: <b>' + esc(p.suggested.tier || '—') + '</b> → <b>' + esc(p.suggested.group || '—')
+            + '</b> (置信 ' + esc(p.suggested.confidence || '—') + ')</div>'
+            + '<ul style="margin:0 0 8px 18px;font-size:12px">' + checks + warns + '</ul>'
+            + '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px">'
+            + '<label>tier <select id="eval-plan-tier" class="btn" style="padding:2px 6px">'
+            + ['T0', 'T1', 'T2', 'T3'].map(t => '<option value="' + t + '"'
+                + (t === (p.prefill.tier || '') ? ' selected' : '') + '>' + t + '</option>').join('')
+            + '</select></label>'
+            + '<label>组 <input id="eval-plan-group" class="btn" style="padding:2px 6px;min-width:150px" value="'
+            + esc(p.prefill.group || '') + '"></label>'
+            + '<label>priority <input id="eval-plan-priority" type="number" class="btn" style="padding:2px 6px;width:80px" value="'
+            + (p.prefill.priority !== null && p.prefill.priority !== undefined ? p.prefill.priority : '') + '"></label>'
+            + (needsActivate ? '<label><input type="checkbox" id="eval-plan-activate"> 同时激活 registry</label>' : '')
+            + '</div>'
+            + '<div style="margin-top:10px;display:flex;gap:10px;align-items:center">'
+            + '<button class="btn btn-primary btn-sm" id="eval-plan-apply-btn" onclick="evalApplyGroupPlan(' + runId + ')">确认入组</button>'
+            + '<button class="btn btn-sm" onclick="document.getElementById(\'eval-group-plan\').innerHTML=\'\'">取消</button>'
+            + '<span id="eval-plan-state" class="meta"></span></div></div>';
+    } catch (e) {
+        box.innerHTML = '<p class="loading">预检失败: ' + esc(String(e)) + '</p>';
+    }
+}
+
+async function evalApplyGroupPlan(runId) {
+    const state = document.getElementById('eval-plan-state');
+    const btn = document.getElementById('eval-plan-apply-btn');
+    const tier = document.getElementById('eval-plan-tier');
+    const group = document.getElementById('eval-plan-group');
+    const prio = document.getElementById('eval-plan-priority');
+    const act = document.getElementById('eval-plan-activate');
+    if (btn) btn.disabled = true;
+    if (state) state.textContent = '写入中…';
+    const payload = {
+        tier: tier ? tier.value : null,
+        group: group ? group.value.trim() : null,
+        priority: prio && prio.value !== '' ? parseInt(prio.value, 10) : null,
+        activate_registry: act ? act.checked : false,
+    };
+    try {
+        const resp = await authFetch('/dashboard/api/eval/runs/' + runId + '/group-apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+            const err = await resp.json().catch(() => ({}));
+            if (state) state.textContent = '失败: ' + (err.detail || resp.status);
+            if (btn) btn.disabled = false;
+            return;
+        }
+        const r = await resp.json();
+        const actionTxt = { inserted: '已新增成员', reactivated: '已复活软删成员', already_member: '已是成员（未改动）' }[r.member_action] || r.member_action;
+        if (state) {
+            state.textContent = actionTxt + ' · priority=' + r.priority
+                + (r.tier_changed ? ' · tier→' + r.tier : '')
+                + (r.cache_refreshed ? ' · 路由缓存已刷新' : ' · 缓存 60s 内自愈');
+        }
+        // 刷新下拉与列表 (组态变了)
+        setTimeout(() => { loadEvalModels(); loadEvalRuns(); }, 1200);
+    } catch (e) {
+        if (state) state.textContent = '失败: ' + e;
+        if (btn) btn.disabled = false;
+    }
+}
+
 async function evalOpenDetail(runId) {
     const card = document.getElementById('eval-detail-card');
     const title = document.getElementById('eval-detail-title');
@@ -3431,6 +3519,13 @@ async function evalOpenDetail(runId) {
                 + '<td style="font-size:12px;max-width:420px">' + esc(q.detail || '') + '</td></tr>';
         });
         html += '</tbody></table>';
+        // P2: 有定级建议 → 给"按建议入组"入口 (预检 + 人工确认)
+        if (r.status === 'completed' && r.group) {
+            html += '<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;">'
+                + '<button class="btn btn-sm" onclick="evalOpenGroupPlan(' + r.id + ')">按建议入组…</button>'
+                + '<span class="meta">先预检，人工确认后才写库</span></div>'
+                + '<div id="eval-group-plan"></div>';
+        }
         body.innerHTML = html;
     } catch (e) { body.innerHTML = '<p class="loading">加载失败: ' + esc(String(e)) + '</p>'; }
 }
