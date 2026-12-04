@@ -591,6 +591,46 @@ def test_process_channel_restored_joins_group():
 
 
 # ============================================================
+# Test 12: V6.23d preview 状态不自动入组
+# ============================================================
+def test_process_preview_status_stays_out_of_group():
+    """V6.23d: registry status=preview 的模型不自动入组 (用户明确"暂不上架").
+
+    生产实证 (2026-12-05): step-5-preview 有 stepfun 价行 + registry 行
+    (status=preview), 满足旧 channel_ok=True 条件 → intel 采集触发会自动
+    加进 tier:strong, 违背"暂不上架"意图。
+    """
+    state = _install_mock_db()
+    from intelligence.model_sync import process_model_item
+    from schemas.intel import ModelIntelItem
+
+    # 预置一条 status=preview 的既有 registry 行 (模拟 step-5-preview)
+    state["registry"]["step-5-preview"] = {
+        "model_id": "step-5-preview", "family": "stepfun",
+        "tier": "T1", "status": "preview", "modality": "multimodal",
+    }
+
+    item = ModelIntelItem(
+        model_id="step-5-preview", family="stepfun",
+        inferred_tier="T1", capabilities=["reasoning", "code"],
+        context_length=1048576, confidence=0.95, confidence_level="high",
+    )
+
+    class _S:
+        pass
+
+    result = asyncio.run(process_model_item(_S(), item))
+    assert result.action == "auto_joined"
+    members_for_model = [
+        k for k in state["members"].keys() if k[1] == "step-5-preview"
+    ]
+    assert members_for_model == [], (
+        f"preview 模型不应自动入组, 实际 members={members_for_model}"
+    )
+    print("  [OK] preview 状态模型不自动入组 (待人工上架)")
+
+
+# ============================================================
 # Test 10: process_promotion 端到端 multi-model
 # ============================================================
 def test_process_promotion_end_to_end():

@@ -465,6 +465,10 @@ async def process_model_item(
         # 用户配好渠道后下次扫描在这里自动翻 active.
         # V6.23: channel_ok 语义补全 — 老模型 active = 已有价行 (非幽灵),
         # 直行入组; 仅 inactive (无渠道占位) 需要重算渠道可用性。
+        # V6.23d (2026-12-05): preview 状态不自动入组 — 用户明确"step-5-preview
+        # 暂时不上架" (它有 stepfun 价行 + registry 行, 满足旧 channel_ok=True
+        # 条件, 会被 intel 采集触发自动加进 tier:strong, 违背意图)。
+        # 人工上架 (dashboard 加成员 / 改 active) 后自然走正常路径。
         if existing.status == "inactive":
             channel_ok = await crud.has_available_channel(session, model_id)
             if channel_ok:
@@ -473,6 +477,11 @@ async def process_model_item(
                     "渠道恢复: model=%s inactive -> active (用户已配置可用渠道)",
                     model_id,
                 )
+        elif existing.status == "preview":
+            channel_ok = False
+            logger.info(
+                "preview 模型不自动入组 (待人工上架): model=%s", model_id,
+            )
         else:
             channel_ok = True
 
