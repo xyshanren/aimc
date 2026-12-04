@@ -3244,6 +3244,145 @@ async function loadJsonCard(containerId, url, renderer, after) {
 function loadChannelsCard() { return loadJsonCard('channels-list', '/dashboard/api/channels', renderChannels, filterChannels); }
 function loadPricesCard() { return loadJsonCard('prices-list', '/dashboard/api/prices', renderPrices, filterChannels); }
 
+// ===== 模型评测 (P1, 2026-12-04) =====
+async function loadEvalModels() {
+    const sel = document.getElementById('eval-model-select');
+    const info = document.getElementById('eval-models-info');
+    const v = document.getElementById('eval-bank-version');
+    if (!sel) return;
+    try {
+        const resp = await authFetch('/dashboard/api/eval/models');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (v) v.textContent = data.bank_version || '—';
+        sel.innerHTML = '';
+        (data.items || []).forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m.model;
+            let label = m.model;
+            if (m.modality) label += ' [' + m.modality + ']';
+            if (m.tier) label += ' · ' + m.tier;
+            opt.textContent = label;
+            sel.appendChild(opt);
+        });
+        if (info) {
+            const total = (data.items || []).length;
+            info.textContent = total + ' 个可评测模型';
+        }
+    } catch (e) { console.warn('loadEvalModels failed:', e); }
+}
+
+async function loadEvalRuns() {
+    const container = document.getElementById('eval-runs-list');
+    if (!container) return;
+    try {
+        const resp = await authFetch('/dashboard/api/eval/runs?limit=50');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const items = data.items || [];
+        if (!items.length) {
+            container.innerHTML = '<p class="loading">暂无评测记录 — 选一个模型点「开始评测」</p>';
+            return;
+        }
+        const rows = items.map(r => {
+            const pct = r.total_score === null || r.total_score === undefined
+                ? '<span class="badge badge-warn">失败</span>'
+                : '<b>' + Math.round(r.total_score * 100) + '</b> 分';
+            const tier = (r.tier || '—') + ' <span class="text-muted">→ ' + esc(r.group || '') + '</span>';
+            return '<tr onclick="evalOpenDetail(' + r.id + ')" style="cursor:pointer">'
+                + '<td>#' + r.id + '</td>'
+                + '<td><b>' + esc(r.model) + '</b></td>'
+                + '<td>' + pct + '</td>'
+                + '<td>' + tier + '</td>'
+                + '<td>' + esc(r.confidence || '—') + (r.errors ? ' <span class="badge badge-warn">' + r.errors + ' 题失败</span>' : '') + '</td>'
+                + '<td>' + (r.created_at || '').replace('T', ' ').slice(0, 19) + '</td>'
+                + '</tr>';
+        }).join('');
+        container.innerHTML = '<table class="table"><thead><tr>'
+            + '<th>#</th><th>模型</th><th>总分</th><th>定级建议</th><th>置信</th><th>时间</th>'
+            + '</tr></thead><tbody>' + rows + '</tbody></table>';
+    } catch (e) { console.warn('loadEvalRuns failed:', e); }
+}
+
+async function evalStart() {
+    const sel = document.getElementById('eval-model-select');
+    const state = document.getElementById('eval-run-state');
+    const btn = document.getElementById('eval-run-btn');
+    if (!sel || !sel.value) return;
+    btn.disabled = true;
+    if (state) state.textContent = '启动中…';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: sel.value }),
+        });
+        if (resp.status === 409) {
+            if (state) state.textContent = '该模型评测进行中，稍候刷新';
+        } else if (resp.ok) {
+            if (state) state.textContent = '已启动（约 2-5 分钟），完成后列表自动刷新';
+            loadEvalRuns();
+        } else {
+            const err = await resp.json().catch(() => ({}));
+            if (state) state.textContent = '启动失败: ' + (err.detail || resp.status);
+        }
+    } catch (e) {
+        if (state) state.textContent = '启动失败: ' + e;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function evalOpenDetail(runId) {
+    const card = document.getElementById('eval-detail-card');
+    const title = document.getElementById('eval-detail-title');
+    const body = document.getElementById('eval-detail-body');
+    if (!card || !body) return;
+    card.hidden = false;
+    body.innerHTML = '<p class="loading">加载中…</p>';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/runs/' + runId);
+        if (!resp.ok) { body.innerHTML = '<p class="loading">加载失败</p>'; return; }
+        const r = await resp.json();
+        if (title) title.textContent = '#' + r.id + ' ' + r.model;
+        let html = '';
+        if (r.channel_error) {
+            html += '<p class="badge badge-warn" style="display:inline-block">渠道级失败: ' + esc(r.channel_error) + '</p>';
+        } else {
+            const dims = r.dim_scores || {};
+            html += '<div style="display:flex;gap:16px;flex-wrap:wrap;margin:6px 0 10px;">';
+            Object.keys(dims).forEach(k => {
+                const v = dims[k];
+                const pct = Math.round(v * 100);
+                html += '<div style="min-width:130px"><div style="font-size:11px;color:var(--text-secondary)">'
+                    + esc(k) + ' · ' + pct + ' 分</div>'
+                    + '<div class="confidence-bar"><div class="confidence-fill' + (pct >= 70 ? ' confidence-fill-high' : pct >= 50 ? ' confidence-fill-mid' : ' confidence-fill-low') + '" style="width:' + pct + '%"></div></div></div>';
+            });
+            html += '</div>';
+            html += '<p style="margin:2px 0">总分 <b>' + (r.total_score === null ? '—' : Math.round(r.total_score * 100)) + '</b>'
+                + ' · 定级 <b>' + esc(r.tier || '—') + '</b> → ' + esc(r.group || '')
+                + ' · 置信 <b>' + esc(r.confidence || '—') + '</b>'
+                + ' · 渠道 <code>' + esc(r.channel_name || '—') + '</code>'
+                + ' · 上游 <code>' + esc(r.upstream_model || '—') + '</code></p>';
+            (r.notes || []).forEach(n => { html += '<p style="font-size:12px;color:var(--text-muted);margin:1px 0">· ' + esc(n) + '</p>'; });
+        }
+        html += '<table class="table" style="margin-top:10px"><thead><tr>'
+            + '<th>题</th><th>维度</th><th>得分</th><th>耗时</th><th>判定/说明</th>'
+            + '</tr></thead><tbody>';
+        (r.questions || []).forEach(q => {
+            let scoreTxt = '<b>' + Math.round(q.score * 100) + '</b>';
+            if (q.skipped) scoreTxt = '<span class="badge badge-info">跳过</span>';
+            else if (q.errored) scoreTxt = '<span class="badge badge-warn">失败</span>';
+            html += '<tr><td>' + esc(q.question_id) + '</td><td>' + esc(q.dimension) + '</td>'
+                + '<td>' + scoreTxt + '</td>'
+                + '<td>' + (q.latency_ms !== null ? Math.round(q.latency_ms / 1000) + 's' : '—') + '</td>'
+                + '<td style="font-size:12px;max-width:420px">' + esc(q.detail || '') + '</td></tr>';
+        });
+        html += '</tbody></table>';
+        body.innerHTML = html;
+    } catch (e) { body.innerHTML = '<p class="loading">加载失败: ' + esc(String(e)) + '</p>'; }
+}
+
 // 待补价卡 (2026-10-15): model_list 自动同步的 NULL 价格行盘点, 无待补时隐藏
 async function loadUnpricedCard() {
     const card = document.getElementById('unpriced-card');
@@ -3452,6 +3591,9 @@ const PAGE_ROUTES = {
     channels: { title: '渠道', ms: 30000, loaders: [loadChannelsCard], once: [loadUnpricedCard, loadPricesCard, loadRegistryModelsCard, loadRegistryGroupsCard] },
     intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadPromotionReviewsCard, loadPendingReviewCard, loadPriceSuggestionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
     ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
+    // eval: 评测是低频人工动作, 列表 20s 轮询 (跑一轮约 2-5 分钟, 跑完自动出现);
+    // 模型下拉与题库版本只在进页时加载 (配置类数据)。
+    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns], once: [loadEvalModels] },
 };
 
 let _currentPage = null;

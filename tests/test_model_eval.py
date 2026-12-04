@@ -1,0 +1,470 @@
+"""模型评测模块 (P1, 2026-12-04) 测试
+
+覆盖:
+1. 题库自洽性 (id 唯一 / grader 类型已知 / 维度合法)
+2. 评分器六种类型 + 复合加权 (全脚本判定, 无网络)
+3. 图片构造器 (纯 Python PNG)
+4. 计分与定级 (维度/总分/阈值/置信)
+5. runner 主流程 (路由打桩 + 上游调用打桩) 与两种边界 (无渠道 / 纯文本跳过多模态)
+6. 落库 round-trip (save_run / list_runs / get_run)
+7. dashboard API (列表 / 详情 / 触发, 409 互斥)
+
+跑法: python -m pytest tests/test_model_eval.py -q
+"""
+
+import asyncio
+import base64
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+PROJECT_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _install_mock_env():
+    class _MockSettings:
+        aimc_master_key = "test-key"
+        openai_api_key = "sk-test"
+        openai_base_url = "https://mock.local/v1"
+        parse_model = "gpt-4o-mini"
+        route_refresh_interval = 600
+        db_url = "sqlite+aiosqlite:///:memory:"
+        db_path = "./data/aimc.db"
+        eval_judge_model = "tier:strong"
+        eval_concurrency = 2
+        request_timeout = 60.0
+        port = 18080
+
+    sys.modules.setdefault("config", types.ModuleType("config"))
+    sys.modules["config"].settings = _MockSettings()
+
+
+_install_mock_env()
+
+
+@pytest.fixture()
+async def db_session():
+    """每用例独立 in-memory 库"""
+    import warnings
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import StaticPool
+
+    from db.models import Base
+
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        yield session
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        await engine.dispose()
+
+
+def _mk_question(grader, qid="t1"):
+    from evaluation.question_bank import Question
+    return Question(id=qid, dimension="reasoning", weight=1.0,
+                    prompt="prompt", grader=grader)
+
+
+# ============================================================ 题库自洽
+
+def test_bank_ids_unique():
+    from evaluation.question_bank import QUESTIONS
+    ids = [q.id for q in QUESTIONS]
+    assert len(ids) == len(set(ids)), "题目 id 重复 — 跨版本追踪会串号"
+
+
+def test_bank_grader_types_known():
+    from evaluation.graders import JUDGE_TYPES
+    from evaluation.question_bank import QUESTIONS
+    for q in QUESTIONS:
+        specs = q.grader if isinstance(q.grader, list) else [q.grader]
+        for s in specs:
+            assert s["type"] in JUDGE_TYPES, f"{q.id} 用了未知 grader: {s['type']}"
+
+
+def test_bank_dimensions_valid_and_weighted():
+    from evaluation.question_bank import DIMENSIONS, QUESTIONS, questions_for_dimension
+    dim_keys = {d.key for d in DIMENSIONS}
+    assert abs(sum(d.weight for d in DIMENSIONS) - 1.0) < 1e-6
+    for q in QUESTIONS:
+        assert q.dimension in dim_keys, f"{q.id} 维度非法: {q.dimension}"
+        assert q.weight > 0
+    for d in dim_keys:
+        assert len(questions_for_dimension(d)) >= 2, f"维度 {d} 题数不足"
+
+
+# ============================================================ 评分器
+
+def test_grade_exact():
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "exact", "expected": "42"})
+    r = asyncio.run(grade_question(q, "  42  "))
+    assert r.score == 1.0
+    r = asyncio.run(grade_question(q, "43"))
+    assert r.score == 0.0
+
+
+def test_grade_regex():
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "regex", "pattern": r"3\.5"})
+    assert asyncio.run(grade_question(q, "最后有 3.5 个")).score == 1.0
+    assert asyncio.run(grade_question(q, "4")).score == 0.0
+
+
+def test_grade_json_and_numeric():
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "json", "required": {"name": "张三", "city": "杭州", "score": 95}})
+    r = asyncio.run(grade_question(q, '前话 {"name":"张三","city":"杭州","score":95} 后话'))
+    assert r.score == 1.0
+    r = asyncio.run(grade_question(q, '{"name":"李四","city":"杭州","score":95}'))
+    assert r.score == 0.0
+    r = asyncio.run(grade_question(q, '{"name":"张三","city":"杭州","score":"95"}'))  # 数值宽松
+    assert r.score == 1.0
+
+
+def test_grade_constraints():
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "constraints", "max_chars": 20,
+                      "min_lines": 3, "max_lines": 3, "line_prefix": "- ",
+                      "must_match": [r"缓存"]})
+    ok = "- 缓存一\n- 缓存二\n- 缓存三"
+    assert asyncio.run(grade_question(q, ok)).score == 1.0
+    bad = "- 缓存一\n缓存二\n- 缓存三\n- 缓存四"  # 缺前缀 + 超行数
+    assert asyncio.run(grade_question(q, bad)).score < 1.0
+    q2 = _mk_question({"type": "constraints", "min_lines": 1, "max_lines": 3,
+                       "line_prefix": "- ", "must_not_match": [r"^\s*\d+[.、]"]})
+    r2 = asyncio.run(grade_question(q2, "1. 第一条"))
+    # 两项检查不过 (缺前缀 + 命中禁止序号) → 2/4 = 0.5
+    assert r2.score == 0.5
+
+
+def test_grade_code_static():
+    from evaluation.graders import grade_question
+    q = _mk_question({"type": "code_static", "must_compile": True,
+                      "must_contain": ["def is_balanced"], "must_not_contain": ["os.system"]})
+    good = "```python\ndef is_balanced(s):\n    return True\n```"
+    assert asyncio.run(grade_question(q, good)).score == 1.0
+    bad_syntax = "```python\ndef is_balanced(s):\n    return = 1\n```"  # 语法错误
+    assert asyncio.run(grade_question(q, bad_syntax)).score < 1.0
+    no_fn = "```python\nx = 1\n```"
+    assert asyncio.run(grade_question(q, no_fn)).score < 1.0
+
+
+def test_grade_llm_judge_with_fake_judge():
+    from evaluation.graders import grade_question
+    calls = {}
+
+    async def fake_judge(question, answer, rubric):
+        calls["rubric"] = rubric
+        return 0.8, "不错"
+
+    q = _mk_question({"type": "llm_judge", "rubric": "r1"})
+    r = asyncio.run(grade_question(q, "答案", judge_fn=fake_judge))
+    assert abs(r.score - 0.8) < 1e-6
+    assert calls["rubric"] == "r1"
+
+
+def test_grade_composite_weighted_and_hard():
+    from evaluation.graders import grade_question
+    q = _mk_question([
+        {"type": "regex", "pattern": r"不能", "weight": 0.5},
+        {"type": "llm_judge", "rubric": "r", "weight": 0.5},
+    ])
+
+    async def fake_judge(question, answer, rubric):
+        return 1.0, "ok"
+
+    # regex 没过 → 0.5 权重那半是 0 → 总分 0.5
+    r = asyncio.run(grade_question(q, "可以，因为……", judge_fn=fake_judge))
+    assert abs(r.score - 0.5) < 1e-6
+    # llm_judge 硬性 must_match 未命中 → 整题 0
+    q2 = _mk_question([
+        {"type": "exact", "expected": "OK", "weight": 0.3},
+        {"type": "llm_judge", "rubric": "r", "weight": 0.7, "must_match": r"收尾词"},
+    ])
+    r2 = asyncio.run(grade_question(q2, "OK 但缺结尾词", judge_fn=fake_judge))
+    assert r2.score == 0.0
+    assert "硬性" in r2.detail
+
+
+# ============================================================ 图片构造器
+
+def test_image_solid_png_signature():
+    from evaluation.images import build_image
+    uri = build_image({"type": "solid", "color": "red"})
+    assert uri.startswith("data:image/png;base64,")
+    raw = base64.b64decode(uri.split(",", 1)[1])
+    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_image_quadrant_requires_four_colors():
+    from evaluation.images import build_image
+    with pytest.raises(ValueError):
+        build_image({"type": "quadrant", "colors": ["red", "green"]})
+
+
+# ============================================================ 计分与定级
+
+def _qres(question, score, skipped=False):
+    from evaluation.scoring import QuestionResult
+    return QuestionResult(question, score, "", skipped=skipped)
+
+
+def test_dimension_and_total_score():
+    from evaluation.question_bank import Question
+    from evaluation.scoring import dimension_scores, total_score
+    q1 = Question(id="a", dimension="reasoning", weight=1.0, prompt="", grader={"type": "exact", "expected": "1"})
+    q2 = Question(id="b", dimension="reasoning", weight=1.0, prompt="", grader={"type": "exact", "expected": "1"})
+    q3 = Question(id="c", dimension="code", weight=1.0, prompt="", grader={"type": "exact", "expected": "1"})
+    dims = dimension_scores([_qres(q1, 1.0), _qres(q2, 0.5), _qres(q3, 0.0)])
+    assert abs(dims["reasoning"] - 0.75) < 1e-6
+    assert dims["code"] == 0.0
+    total = total_score(dims)
+    # 0.75*0.25 + 0.0*0.25 = 0.1875 → 参与维度权重 0.5 → 归一 0.375
+    assert abs(total - 0.375) < 1e-6
+
+
+def test_suggest_tier_thresholds_and_confidence():
+    from evaluation.scoring import suggest_tier
+    all_dims = {"reasoning": 0.9, "code": 0.9, "instruction": 0.9,
+                "long_context": 0.9, "multimodal": 0.9}
+    s = suggest_tier(0.9, all_dims)
+    assert s.tier == "T0"
+    assert s.group == "tier:flagship"
+    assert s.confidence == "high"
+
+    assert suggest_tier(0.72, all_dims).tier == "T1"
+    assert suggest_tier(0.55, all_dims).tier == "T2"
+    assert suggest_tier(0.3, all_dims).tier == "T3"
+
+    partial = {"reasoning": 0.9, "code": 0.9, "instruction": 0.9, "long_context": 0.9}
+    s = suggest_tier(0.9, partial, model_modality="text")
+    assert s.confidence == "medium"
+    assert any("多模态题已跳过" in n for n in s.notes)
+
+    s = suggest_tier(None, {})
+    assert s.tier == "T3" and s.confidence == "low"
+
+
+# ============================================================ runner
+
+class _FakeRouter:
+    """路由打桩: registry 只放被测模型, select_channel 返回固定渠道."""
+
+    def __init__(self, modality="multimodal", with_channel=True, model="minimax-m4"):
+        import types as _t
+        self._registry_cache = {model: _t.SimpleNamespace(modality=modality)}
+        self._with_channel = with_channel
+
+    async def _auto_refresh_if_stale(self):
+        return False
+
+    def select_channel(self, model, messages=None, *a, **k):
+        if not self._with_channel:
+            return None
+        return {
+            "name": "fake-ch",
+            "base_url": "https://api.minimaxi.com/v1",
+            "api_key": "k",
+            "_channel_model": "MiniMax-M4",
+        }
+
+
+async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+    """按题意返回固定罐头答案 (全对), 让评分器脚本判定能通过."""
+    content = messages[0]["content"]
+    prompt = content[0]["text"] if isinstance(content, list) else content
+    table = [
+        ("三个苹果", "3.5"),                      # r1
+        ("所有猫", "不能，因为会游泳的动物未必是猫。"),  # r2 (regex 不能)
+        ("数列", "42"),                           # r3
+        ("抛三次", "7/8"),                        # r4
+        ("is_balanced", "```python\ndef is_balanced(s):\n    stack = []\n    return not stack\n```"),  # c1
+        ("每个城市的订单总金额", "```sql\nSELECT c.city, SUM(o.amount) AS total_amount FROM orders o JOIN customers c ON o.customer_id = c.id GROUP BY c.city ORDER BY total_amount DESC LIMIT 3;\n```"),  # c2
+        ("这段 Python 有 bug", "```python\ndef average(nums):\n    if not nums:\n        return 0\n    return sum(nums) / len(nums)\n```"),  # c3
+        ("f(1), f(2), f(3)", "1 2 3"),           # c4
+        ("JSON 对象，键为", '{"name":"张三","city":"杭州","score":95}'),  # i1
+        ("不超过 20 个字", "把常用数据存起来加速访问"),  # i2
+        ("列出缓存", "- 加快访问\n- 减轻负载\n- 降低成本"),  # i3
+        ("只输出 OK", "OK"),                      # i4
+        ("项目代号是什么", "青鸾-7341"),          # l1
+        ("项目预算是多少", "128\n陆知远"),        # l2
+    ]
+    for key, ans in table:
+        if key in prompt:
+            return {"content": ans, "prompt_tokens": 10, "completion_tokens": 2}, None
+    if isinstance(content, list):  # m1/m2 多模态
+        return {"content": "红色，绿色，蓝色，黄色", "prompt_tokens": 10, "completion_tokens": 2}, None
+    return {"content": "缓存", "prompt_tokens": 10, "completion_tokens": 2}, None
+
+
+async def _fake_judge(question, answer, rubric):
+    return 1.0, "ok"
+
+
+def test_run_evaluation_happy_path(monkeypatch):
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    monkeypatch.setattr(router_mod, "route_engine", _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+    monkeypatch.setattr(runner, "_call_upstream", _fake_upstream)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.channel_error == ""
+    assert result.channel_name == "fake-ch"
+    assert result.upstream_model == "MiniMax-M4"
+    s = result.summary()
+    assert s["total"] is not None and s["total"] >= 0.85
+    assert s["tier"] == "T0"
+    assert result.errors == 0
+
+
+def test_run_evaluation_no_channel(monkeypatch):
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    monkeypatch.setattr(router_mod, "route_engine", _FakeRouter(with_channel=False))
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.channel_error != ""
+    assert "无可用渠道" in result.channel_error
+
+
+def test_run_evaluation_text_model_skips_multimodal(monkeypatch):
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    monkeypatch.setattr(router_mod, "route_engine", _FakeRouter(modality="text"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+    monkeypatch.setattr(runner, "_call_upstream", _fake_upstream)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    # 纯文本模型: 多模态题保留但标 skipped, 其余题正常作答
+    multimodal = [r for r in result.results if r.question.requires_multimodal]
+    assert multimodal and all(r.skipped for r in multimodal)
+    ran = [r for r in result.results if not r.question.requires_multimodal]
+    assert ran and all(not r.skipped for r in ran)
+    assert "multimodal" not in result.summary()["dimension_scores"]
+
+
+# ============================================================ 落库 round-trip
+
+def test_report_save_list_get(db_session, monkeypatch):
+    import evaluation.report as report
+    from evaluation.question_bank import Question
+    from evaluation.runner import EvalResult
+    from evaluation.scoring import QuestionResult
+
+    monkeypatch.setattr(report, "async_session_factory", lambda: db_session)
+
+    q1 = Question(id="r3_sequence", dimension="reasoning", weight=1.0,
+                  prompt="p", grader={"type": "exact", "expected": "42"})
+    q2 = Question(id="m1_solid", dimension="multimodal", weight=1.0,
+                  prompt="p", grader={"type": "exact", "expected": "红"})
+    result = EvalResult(
+        model="minimax-m4", bank_version="2026-12-04.1", started_at=1.0,
+        results=[QuestionResult(q1, 1.0, "exact ok", latency_ms=100),
+                 QuestionResult(q2, 0.0, "exact fail")],
+        channel_name="ch6", upstream_model="MiniMax-M4", model_modality="multimodal",
+    )
+
+    async def _run():
+        run_id = await report.save_run(result, triggered_by="test")
+        rows = await report.list_runs(limit=5, model="minimax-m4")
+        detail = await report.get_run(run_id)
+        return run_id, rows, detail
+
+    run_id, rows, detail = asyncio.run(_run())
+    assert rows and rows[0]["id"] == run_id
+    # 两题分属两维: reasoning 1.0 × 0.25 + multimodal 0.0 × 0.15 → 归一 (0.4) = 0.625
+    assert abs(rows[0]["total_score"] - 0.625) < 1e-6
+    assert rows[0]["tier"] == "T2"
+    assert len(detail["questions"]) == 2
+    assert detail["questions"][0]["question_id"] == "r3_sequence"
+
+
+# ============================================================ dashboard API
+
+def _install_fake_router(monkeypatch, models=("minimax-m4",)):
+    import gateway.router as router_mod
+
+    class _Fake:
+        async def _auto_refresh_if_stale(self):
+            return False
+
+        def get_available_models(self):
+            return list(models)
+
+        _registry_cache = {}
+
+    monkeypatch.setattr(router_mod, "route_engine", _Fake())
+    return router_mod
+
+
+def test_eval_runs_api(db_session, monkeypatch):
+    import evaluation.report as report
+    from dashboard.routes import eval_run_detail, eval_runs
+
+    monkeypatch.setattr(report, "async_session_factory", lambda: db_session)
+    _install_fake_router(monkeypatch)
+
+    from evaluation.question_bank import Question
+    from evaluation.runner import EvalResult
+    from evaluation.scoring import QuestionResult
+
+    q = Question(id="r3_sequence", dimension="reasoning", weight=1.0,
+                 prompt="p", grader={"type": "exact", "expected": "42"})
+    result = EvalResult(model="minimax-m4", bank_version="v", started_at=1.0,
+                        results=[QuestionResult(q, 1.0, "ok")])
+    asyncio.run(report.save_run(result, triggered_by="test"))
+
+    data = asyncio.run(eval_runs(model="minimax-m4", limit=10))
+    assert data["count"] == 1
+    run_id = data["items"][0]["id"]
+    detail = asyncio.run(eval_run_detail(run_id))
+    assert detail["model"] == "minimax-m4"
+    assert len(detail["questions"]) == 1
+
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException):
+        asyncio.run(eval_run_detail(9999))
+
+
+def test_eval_run_start_202_and_409(db_session, monkeypatch):
+    import dashboard.routes as dr
+    from fastapi import HTTPException
+
+    _install_fake_router(monkeypatch)
+
+    async def _noop(model, triggered_by):
+        pass
+
+    monkeypatch.setattr(dr, "_run_eval_task", _noop)
+
+    async def _run():
+        r1 = await dr.eval_run_start({"model": "minimax-m4"})
+        try:
+            await dr.eval_run_start({"model": "minimax-m4"})
+            return r1, None
+        except HTTPException as e:
+            return r1, e
+
+    r1, r2 = asyncio.run(_run())
+    assert r1["status"] == "started"
+    assert isinstance(r2, HTTPException) and r2.status_code == 409
+    dr._EVAL_RUNNING.clear()  # 清理互斥集, 防跨测试污染
+
+    async def _run2():
+        return await dr.eval_run_start({"model": "nope-model"})
+
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(_run2())
+    assert ei.value.status_code == 404

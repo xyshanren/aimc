@@ -4602,3 +4602,97 @@ async def list_cooldown_events(
             "created_at": r.created_at.isoformat() if r.created_at else None,
         } for r in rows],
     }
+
+
+# ============================================================================
+# 模型评测 (P1, 2026-12-04) — 题库跑分 → 定级建议
+# 入口: GET /api/eval/models (可选被测模型) / POST /api/eval/run (触发一轮)
+#    POST 是 fire-and-forget (asyncio.create_task), 结果轮询 /api/eval/runs;
+# 定级建议只写评测表, 不自动改组 — 入组走人工确认 (P2 再考虑"一键预填")。
+# ============================================================================
+
+# 同模型并发评测互斥 (评测是突发流量, 双开纯浪费且打爆上游)
+_EVAL_RUNNING: set[str] = set()
+
+
+async def _run_eval_task(model: str, triggered_by: str) -> None:
+    """后台跑一轮评测并落库 (独立 session, 失败只记日志不炸请求)."""
+    from evaluation.report import save_run
+    from evaluation.runner import run_evaluation
+    try:
+        result = await run_evaluation(model)
+        await save_run(result, triggered_by=triggered_by)
+    except Exception:
+        logger.exception("评测任务失败: model=%s", model)
+    finally:
+        _EVAL_RUNNING.discard(model)
+
+
+async def _latest_eval(model: str) -> Optional[dict]:
+    from evaluation.report import list_runs
+    rows = await list_runs(limit=1, model=model)
+    if not rows:
+        return None
+    r = rows[0]
+    return {"run_id": r["id"], "total": r["total_score"], "tier": r["tier"],
+            "created_at": r["created_at"]}
+
+
+@router.get("/api/eval/models")
+async def eval_models():
+    """可评测模型列表: 有价行 (可路由) 的 registry 模型 + 模态/能力档."""
+    from evaluation.question_bank import BANK_VERSION, QUESTIONS
+    from gateway.router import route_engine
+    await route_engine._auto_refresh_if_stale()
+    available = set(route_engine.get_available_models())
+    items = []
+    for m in sorted(available):
+        reg = route_engine._registry_cache.get(m)
+        items.append({
+            "model": m,
+            "modality": reg.modality if reg else None,
+            "tier": reg.tier if reg else None,
+            "evaluated_latest": await _latest_eval(m),
+        })
+    return {"count": len(items), "items": items,
+            "bank_version": BANK_VERSION, "question_count": len(QUESTIONS)}
+
+
+@router.get("/api/eval/runs")
+async def eval_runs(
+    model: Optional[str] = Query(None, description="按模型过滤"),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """最近评测轮次列表."""
+    from evaluation.report import list_runs
+    rows = await list_runs(limit=limit, model=model)
+    return {"count": len(rows), "items": rows}
+
+
+@router.get("/api/eval/runs/{run_id}")
+async def eval_run_detail(run_id: int):
+    """单次评测详情 (汇总 + 单题明细)."""
+    from evaluation.report import get_run
+    data = await get_run(run_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"Eval run {run_id} not found")
+    return data
+
+
+@router.post("/api/eval/run")
+async def eval_run_start(body: dict):
+    """触发一轮评测 (fire-and-forget). 同模型并发跑会 409."""
+    from gateway.router import route_engine
+    model = str(body.get("model") or "").strip()
+    if not model:
+        raise HTTPException(status_code=422, detail="缺少 model 字段")
+    await route_engine._auto_refresh_if_stale()
+    available = set(route_engine.get_available_models())
+    if model not in available:
+        raise HTTPException(status_code=404,
+                            detail=f"模型 {model!r} 无可用渠道, 不可评测")
+    if model in _EVAL_RUNNING:
+        raise HTTPException(status_code=409, detail=f"模型 {model!r} 评测进行中")
+    _EVAL_RUNNING.add(model)
+    asyncio.create_task(_run_eval_task(model, triggered_by="dashboard"))
+    return {"status": "started", "model": model}

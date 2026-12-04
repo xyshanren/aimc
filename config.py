@@ -104,6 +104,14 @@ class Settings(BaseSettings):
     # 可填其他 tier: 组名或具体模型名; 配了 OPENAI_API_KEY 则按外部模型解析
     parse_model: str = "tier:balanced"   # env: AIMC_PARSE_MODEL
 
+    # === V6.x 模型评测 (P1, 2026-12-04) ===
+    # eval_judge_model: llm_judge 裁判走哪个模型 (组名或具体模型名)。默认 tier:strong —
+    # 与被测旗舰模型错层, 降低"自己评自己"的同源偏差; 但裁判本身也是池内模型,
+    # P1 只求定级粗筛, 系统性偏差交给 P3 usage 数据回流修正。
+    eval_judge_model: str = "tier:strong"   # env: AIMC_EVAL_JUDGE_MODEL
+    # eval_concurrency: 单次评测并发跑题数 (防打爆上游, 评测本来就是突发流量)
+    eval_concurrency: int = 2               # env: AIMC_EVAL_CONCURRENCY
+
     # === 告警通道（Phase 试用简化）===
     # alert_channel:
     #   "log"        - 只 log（默认，dry-run，不发任何东西）

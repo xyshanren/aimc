@@ -1171,3 +1171,64 @@ class ApiKey(Base):
         Index("idx_apikey_hash", "key_hash"),
         Index("idx_apikey_user_status", "user_id", "status"),
     )
+
+
+class ModelEvalRun(Base):
+    """模型评测轮次 (P1 2026-12-04)
+
+    一次 run = 一个模型 × 一个题库版本 × 一轮作答。总分/维度分/定级建议
+    都在这一行; 单题明细在 model_eval_question_results。
+    新表走 Base.metadata.create_all 自动建, 无需迁移脚本 (纯新增表)。
+    """
+    __tablename__ = "model_eval_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model = Column(Text, nullable=False, comment="被测模型规范名 (registry model_id)")
+    bank_version = Column(Text, nullable=False, comment="题库版本 (改题必须 bump)")
+    status = Column(Text, nullable=False, default="completed",
+                    comment="completed / channel_error / partial")
+    total_score = Column(Float, nullable=True, comment="总分 0-1 (仅 Completed 有)")
+    tier = Column(Text, nullable=True, comment="定级建议: T0/T1/T2/T3")
+    group = Column(Text, nullable=True, comment="建议入组: tier:flagship 等 (仅建议, 不自动改组)")
+    confidence = Column(Text, nullable=True, comment="建议置信: high/medium/low")
+    dim_scores = Column(Text, nullable=True, comment="JSON: 维度 -> 分数")
+    notes = Column(Text, nullable=True, comment="JSON 数组: 建议备注 (缺维度/模态跳过等)")
+    channel_name = Column(Text, nullable=True, comment="实际渠道名")
+    upstream_model = Column(Text, nullable=True, comment="上游实际调用的模型名 (raw_model_id)")
+    channel_error = Column(Text, nullable=True, comment="渠道级失败原因 (status=channel_error)")
+    model_modality = Column(Text, nullable=True, comment="registry 声明的模态 (text/multimodal)")
+    errors = Column(Integer, nullable=False, default=0, comment="调用失败题目数 (计 0 分)")
+    triggered_by = Column(Text, nullable=False, default="dashboard",
+                          comment="触发入口: dashboard / cli")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    __table_args__ = (
+        Index("idx_evalrun_model_created", "model", "created_at"),
+    )
+
+
+class ModelEvalQuestionResult(Base):
+    """评测单题明细 (P1 2026-12-04)
+
+    与 ModelEvalRun 1:N。score 已含合成分 (多 grader 加权);
+    detail 存人类可读判定说明, 够排查"为什么这题低分"。
+    """
+    __tablename__ = "model_eval_question_results"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(Integer, ForeignKey("model_eval_runs.id"), nullable=False, index=True)
+    question_id = Column(Text, nullable=False, comment="题目 id (题库内稳定)")
+    dimension = Column(Text, nullable=False, comment="维度: reasoning/code/...")
+    score = Column(Float, nullable=False, comment="单题得分 0-1")
+    detail = Column(Text, nullable=True, comment="判定说明")
+    latency_ms = Column(Integer, nullable=True, comment="上游耗时 (毫秒)")
+    prompt_tokens = Column(Integer, nullable=True, comment="输入 token")
+    completion_tokens = Column(Integer, nullable=True, comment="输出 token")
+    skipped = Column(Integer, nullable=False, default=0, comment="1=跳过 (模态不符)")
+    errored = Column(Integer, nullable=False, default=0, comment="1=调用失败计 0 分")
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint("run_id", "question_id", name="uq_evalq_run_question"),
+    )

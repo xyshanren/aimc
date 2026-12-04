@@ -1,0 +1,215 @@
+"""单题评分器 — 脚本优先, LLM 裁判兜底
+
+原则 (P1 轻量定位):
+- 凡是能用脚本判定的一律脚本判 (exact/regex/json/constraints/code_static),
+  保证可重复、零额外成本;
+- 只有开放题 (逻辑理由/代码正确性) 才走 llm_judge — 裁判模型本身也是被测池一员,
+  存在同源偏差, 但 P1 只求"定级粗筛", 偏差在可接受范围; P3 用 usage 数据回流修正。
+- **绝不执行模型生成的代码** (code_static 只做 ast.parse 静态检查, 与 Mimosa
+  安全基线一致) — 需要真跑测试的交给 P2 沙箱化设计, 不在 P1。
+
+接口:
+    grade_question(question, output, judge_fn=None) -> GradeResult(score, detail)
+
+judge_fn 契约 (由 runner 提供):
+    async def judge_fn(question, answer, rubric) -> tuple[float, str]
+    answer 已截断到 max_chars*3 防裁判幻觉 (见 _TRUNCATE)。
+"""
+
+from __future__ import annotations
+
+import ast
+import inspect
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from evaluation.question_bank import Question
+
+
+@dataclass
+class GradeResult:
+    score: float          # 0..1, 题目级合成分
+    detail: str           # 人类可读的判定说明
+    sub_results: list["GradeResult"] = field(default_factory=list)
+
+
+def _norm(s: str) -> str:
+    """exact 比较用归一化: 去空白 + 小写 + 去掉首尾标点/引号."""
+    out = re.sub(r"\s+", "", s).strip().lower()
+    return out.strip(" \t。.!！？?\"'“”‘’；;，,、()[]{}")
+
+
+def _score_from_checks(passed: int, total: int) -> float:
+    return 0.0 if total == 0 else passed / total
+
+
+def _grade_exact(spec: dict, output: str, judge_fn: Optional[Callable] = None, question: Optional[Question] = None) -> GradeResult:
+    ok = _norm(output) == _norm(str(spec["expected"]))
+    return GradeResult(1.0 if ok else 0.0,
+                       f"exact: {spec['expected']!r} 匹配成功" if ok
+                       else f"exact: 期待 {spec['expected']!r}, 实际 {output[:80]!r}")
+
+
+def _grade_regex(spec: dict, output: str, judge_fn: Optional[Callable] = None, question: Optional[Question] = None) -> GradeResult:
+    flags = re.IGNORECASE if spec.get("ignore_case") else 0
+    ok = re.search(spec["pattern"], output, flags) is not None
+    return GradeResult(1.0 if ok else 0.0,
+                       f"regex: {spec['pattern']!r} 命中" if ok
+                       else f"regex: {spec['pattern']!r} 未命中 (输出前 120 字: {output[:120]!r})")
+
+
+def _extract_json(text: str) -> Optional[dict]:
+    """从输出里抠出第一个完整 JSON 对象 (容忍前后包话)."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(text[start:])
+    except json.JSONDecodeError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _values_equal(actual: Any, expected: Any) -> bool:
+    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
+        return float(actual) == float(expected)
+    return str(actual) == str(expected)
+
+
+def _grade_json(spec: dict, output: str, judge_fn: Optional[Callable] = None, question: Optional[Question] = None) -> GradeResult:
+    obj = _extract_json(output)
+    if obj is None:
+        return GradeResult(0.0, "json: 未找到可解析的 JSON 对象")
+    misses = [k for k, v in spec.get("required", {}).items()
+              if k not in obj or not _values_equal(obj[k], v)]
+    if misses:
+        return GradeResult(0.0,
+                           f"json: 字段不符/缺失 {misses} (实际键: {list(obj)[:8]})")
+    return GradeResult(1.0, "json: required 字段全部匹配")
+
+
+def _grade_constraints(spec: dict, output: str, judge_fn: Optional[Callable] = None, question: Optional[Question] = None) -> GradeResult:
+    lines = output.splitlines()
+    non_empty = [ln for ln in lines if ln.strip()]
+    checks: list[tuple[bool, str]] = []
+
+    def add(cond: bool, label: str) -> None:
+        checks.append((cond, label))
+
+    text = output.strip()
+    if "max_chars" in spec:
+        add(len(text) <= int(spec["max_chars"]),
+            f"字符数 ≤ {spec['max_chars']} (实际 {len(text)})")
+    if "min_lines" in spec:
+        add(len(non_empty) >= int(spec["min_lines"]),
+            f"非空行 ≥ {spec['min_lines']} (实际 {len(non_empty)})")
+    if "max_lines" in spec:
+        add(len(non_empty) <= int(spec["max_lines"]),
+            f"非空行 ≤ {spec['max_lines']} (实际 {len(non_empty)})")
+    if "line_prefix" in spec:
+        prefix = spec["line_prefix"]
+        add(all(ln.replace(prefix, "", 1) != ln or ln == prefix for ln in non_empty)
+            and all(ln.startswith(prefix) for ln in non_empty),
+            f"每行以 {prefix!r} 开头")
+    for pat in spec.get("must_match", []):
+        add(re.search(pat, output, re.IGNORECASE) is not None,
+            f"必须包含 {pat!r}")
+    for pat in spec.get("must_not_match", []):
+        add(re.search(pat, output, re.IGNORECASE) is None,
+            f"禁止包含 {pat!r}")
+
+    passed = sum(1 for ok, _ in checks if ok)
+    detail = "; ".join(f"{label} → {'✓' if ok else '✗'}" for ok, label in checks)
+    return GradeResult(_score_from_checks(passed, len(checks)), detail)
+
+
+def _extract_code(output: str) -> str:
+    m = re.search(r"```(?:python|py)?\s*(.*?)```", output, re.S)
+    return m.group(1).strip() if m else output.strip()
+
+
+def _grade_code_static(spec: dict, output: str, judge_fn: Optional[Callable] = None, question: Optional[Question] = None) -> GradeResult:
+    code = _extract_code(output)
+    checks: list[tuple[bool, str]] = []
+
+    def add(cond: bool, label: str) -> None:
+        checks.append((cond, label))
+
+    if spec.get("must_compile"):
+        try:
+            ast.parse(code)
+            add(True, "ast.parse 通过")
+        except SyntaxError as e:
+            add(False, f"ast.parse 失败: {e}")
+    for token in spec.get("must_contain", []):
+        add(token in code, f"包含 {token!r}")
+    for token in spec.get("must_not_contain", []):
+        add(token not in code, f"不包含 {token!r}")
+
+    passed = sum(1 for ok, _ in checks if ok)
+    detail = "; ".join(f"{label} → {'✓' if ok else '✗'}" for ok, label in checks)
+    return GradeResult(_score_from_checks(passed, len(checks)), detail)
+
+
+_TRUNCATE = 3000  # 送裁判前截断, 防超长输出撑爆 judge 上下文
+
+
+async def _grade_llm_judge(spec: dict, output: str,
+                           judge_fn: Optional[Callable],
+                           question: Optional[Question] = None) -> GradeResult:
+    if judge_fn is None:
+        return GradeResult(0.0, "llm_judge: 未提供 judge_fn")
+    # 可选的硬性前置检查: must_match 未命中直接判 0 (防"格式对内容错")
+    if spec.get("must_match"):
+        m = re.search(str(spec["must_match"]), output, re.S)
+        if m is None:
+            return GradeResult(0.0, f"llm_judge: 硬性 {spec['must_match']!r} 未命中, 判 0")
+    answer = output[:_TRUNCATE]
+    score, reason = await judge_fn(question=question, answer=answer, rubric=spec["rubric"])
+    # 裁判可能返回 0..100, 归一化到 0..1
+    score = max(0.0, min(1.0, float(score)))
+    return GradeResult(score, f"llm_judge: {score:.2f} ({reason[:200]})")
+
+
+JUDGE_TYPES = {
+    "exact": _grade_exact,
+    "regex": _grade_regex,
+    "json": _grade_json,
+    "constraints": _grade_constraints,
+    "code_static": _grade_code_static,
+    "llm_judge": _grade_llm_judge,
+}
+
+
+async def grade_question(question: Question, output: str,
+                         judge_fn: Optional[Callable] = None) -> GradeResult:
+    """单题评分: grader 为 dict 或 list[dict], list 按各自 weight 加权合成.
+
+    硬性失败 (sub-grader 带 "hard": true 且未通过) 直接整题 0 —
+    用于"结构对但内容错"的防误判 (如 regex 硬闸 + llm_judge 软分)。
+    """
+    specs = question.grader if isinstance(question.grader, list) else [question.grader]
+    total_w = sum(float(s.get("weight", 1.0)) for s in specs)
+    if total_w <= 0:
+        return GradeResult(0.0, "grader 权重和为 0")
+
+    subs: list[GradeResult] = []
+    weighted = 0.0
+    for spec in specs:
+        fn = JUDGE_TYPES.get(spec["type"])
+        if fn is None:
+            sub = GradeResult(0.0, f"未知 grader 类型: {spec['type']}")
+        elif inspect.iscoroutinefunction(fn):
+            sub = await fn(spec, output, judge_fn, question)
+        else:  # 脚本类 grader 是同步函数
+            sub = fn(spec, output, judge_fn, question)
+        subs.append(sub)
+        if spec.get("hard") and sub.score < 1.0:
+            return GradeResult(0.0, f"硬性检查未过: {sub.detail}", subs)
+        weighted += sub.score * float(spec.get("weight", 1.0))
+
+    score = weighted / total_w
+    detail = " | ".join(f"{s.score:.2f}: {s.detail}" for s in subs)
+    return GradeResult(score, detail, subs)
