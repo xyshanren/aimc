@@ -383,7 +383,8 @@ function renderRegistryModels(container) {
         html += '<div class="scroll-y-320">';
         html += '<table style="font-size:12px;"><thead><tr><th>Model</th><th>Family</th><th class="mono">Tier</th><th class="mono">Ctx</th><th>Capabilities</th><th class="mono">Status</th></tr></thead><tbody>';
         for (const m of data.models) {
-            const caps = m.capabilities ? (Array.isArray(m.capabilities) ? m.capabilities : JSON.parse(m.capabilities)) : [];
+            let caps = m.capabilities || [];
+            if (!Array.isArray(caps)) { try { caps = JSON.parse(caps); } catch (e) { caps = []; } }
             const tier = m.tier || '?';
             html += '<tr>';
             html += '<td><code class="text-mono" style="font-size:11px;">' + esc(m.model_id) + '</code></td>';
@@ -429,7 +430,8 @@ function renderRegistryGroups(container) {
 
         // 每个 group 一个折叠卡片
         for (const g of data.groups) {
-            const caps = g.capabilities ? (Array.isArray(g.capabilities) ? g.capabilities : JSON.parse(g.capabilities)) : [];
+            let caps = g.capabilities || [];
+            if (!Array.isArray(caps)) { try { caps = JSON.parse(caps); } catch (e) { caps = []; } }
             const tier = g.tier || '*';
             const fallback = g.fallback_group || '(无降级)';
             const ctxMin = g.min_context || 0;

@@ -860,10 +860,12 @@ class RouteEngine:
                     400 = client_error 不进 cooldown, 路由重选会把同一条路
                     再选一遍 (生产 2026-10-22 实录: 同一渠道同一模型连撞 3 次
                     400, 白烧 1.9s 且最终仍失败) — 排除后每跳必然换路。
-            prefer_nonfree: V6.23 (2026-12-05) — 评测等低频高价值场景优先选
-                    付费/订阅渠道 (input_price>0), 免费池 (0 元, 共享吞吐限流
-                    频发) 做兜底。生产实证: deepseek-flash 评测选 modelscope 0
-                    元价行 → 单题 429 rate limit。默认 False 不改变生产路由。
+            prefer_nonfree: V6.23 (2026-12-05) — 评测等低频高价值场景避开免费
+                    共享池渠道 (名单 settings.eval_exclude_channels)。免费公测池
+                    (modelscope/sensenova) 0 元共享吞吐限流频发 (生产实证:
+                    deepseek-flash 评测选 modelscope → 单题 429); 订阅制渠道
+                    (taotoken/glm_bigmodel) 价行 0 元但稳定, 保留。默认 False
+                    不改变生产路由。
 
         Returns:
             最优渠道字典，或 None（无可用渠道）
@@ -962,20 +964,24 @@ class RouteEngine:
             logger.warning(f"无可用渠道支持模型: {model}")
             return None
 
-        # 1.5 V6.23: prefer_nonfree — 评测等低频高价值场景优先选付费/订阅渠道
-        # 免费池 (input_price=0, 共享吞吐) 限流频发 (生产 2026-12-04 实证:
-        # deepseek-flash 评测选 modelscope 0 元价行 → 单题 429 rate limit),
-        # 评测 16 题成本 ~¥0.1, 稳定性 >> 便宜。仅"有付费候选"时收敛到付费子集
-        # (全被冷却/配额过滤后自然回落免费候选, 不饿死)。
+        # 1.5 V6.23: prefer_nonfree — 评测等低频高价值场景避开免费共享池渠道
+        # 免费公测池 (modelscope/sensenova, 0 元共享吞吐) 限流频发 (生产 2026-12-04
+        # 实证: deepseek-flash 评测选 modelscope 0 元价行 → 单题 429 rate limit)。
+        # 语义修正 (2026-12-05): 不按"价格>0"过滤 — 订阅制渠道 (taotoken 按次计费 /
+        # glm_bigmodel coding plan) 价行 0 元但对评测足够稳定, 也应优先。真正要躲的
+        # 是免费公测池 → 用渠道名名单 (settings.eval_exclude_channels, env 可配)。
+        # 仅"名单外候选非空"时收敛 (全部都在名单 → 回落全部候选, 不饿死)。
         if prefer_nonfree:
-            _paid = [(ch, p) for ch, p in candidates
-                     if (p.get("input_price") or 0) > 0]
-            if _paid:
-                candidates = _paid
-                logger.info(
-                    f"[V6.23 prefer_nonfree] {model} 收敛到付费渠道 "
-                    f"{[ch['name'] for ch, _ in _paid]} (评测等低频场景)"
-                )
+            _excl = set(getattr(settings, "eval_exclude_channels", None) or [])
+            if _excl:
+                _kept_pool = [(ch, p) for ch, p in candidates if ch["name"] not in _excl]
+                if _kept_pool:
+                    candidates = _kept_pool
+                    logger.info(
+                        f"[V6.23 prefer_nonfree] {model} 剔除免费共享池 "
+                        f"{sorted({ch['name'] for ch, _ in candidates if ch['name'] in _excl})} "
+                        f"(评测等低频场景)"
+                    )
 
         # 2. 冷却/频限过滤
         from gateway.limiter import rate_limiter

@@ -47,6 +47,27 @@ STATIC_DIR = Path(__file__).parent / "static"
 REPORTS_DIR = Path(__file__).parent.parent / "reports"
 
 
+def _safe_json_list(raw) -> Optional[list]:
+    """registry capabilities 序列化辅助 (V6.23c, 2026-12-05).
+
+    生产实证: glm-5.4 capabilities 曾存成裸标识符 [reasoning,...] (手工 SQL
+    转义失误), 前端 JSON.parse 整卡「渲染失败」。后端统一 json.loads:
+    合法 JSON 字符串 → list; 已是 list → 原样; 坏值/None → None (前端显示空,
+    不炸整卡)。与 gateway/group_rules.parse_capabilities 的容错口径一致。
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else None
+    except (ValueError, TypeError):
+        return None
+
+
 def _list_weekly_reports() -> list[dict]:
     """列出 reports/ 下所有 weekly_YYYY-MM-DD.md, 按日期倒序。"""
     if not REPORTS_DIR.exists():
@@ -2665,7 +2686,7 @@ async def get_registry_models(session: AsyncSession = Depends(get_session)):
                 "family": r.family,
                 "display_name": r.display_name,
                 "tier": r.tier,
-                "capabilities": r.capabilities,
+                "capabilities": _safe_json_list(r.capabilities),
                 "context_length": r.context_length,
                 "modality": r.modality,
                 "is_open_source": bool(r.is_open_source),
@@ -2725,7 +2746,7 @@ async def get_registry_groups(session: AsyncSession = Depends(get_session)):
             "group_id": g.group_id,
             "display_name": g.display_name,
             "tier": g.tier,
-            "capabilities": g.capabilities,
+            "capabilities": _safe_json_list(g.capabilities),
             "min_context": g.min_context,
             "require_vision": bool(g.require_vision),
             "strategy": g.strategy,
@@ -3636,6 +3657,17 @@ async def resolve_cross_source_discrepancy(
     # P1-10 fix: 人工拍板后, 同步更新 model_registry 字段 (tier/capabilities/context_length/modality)
     applied = False
     if not ignored and row.field_changed in ("tier", "capabilities", "context_length", "modality"):
+        # V6.23c: capabilities 写值校验 — 人工输入裸数组 [reasoning,...] 会再造
+        # 前端渲染爆的坏值 (2026-12-05 glm-5.4 实证)。要求合法 JSON 数组, 否则 400。
+        if row.field_changed == "capabilities":
+            caps_list = _safe_json_list(resolved_value)
+            if caps_list is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"capabilities 必须是 JSON 数组 (如 [\"reasoning\",\"code\"]), "
+                           f"收到: {resolved_value!r}",
+                )
+            resolved_value = json.dumps(caps_list, ensure_ascii=False)
         from db.models import ModelRegistry
 
         registry = await session.get(ModelRegistry, row.model_id)
@@ -4638,16 +4670,44 @@ async def _latest_eval(model: str) -> Optional[dict]:
             "created_at": r["created_at"]}
 
 
+# V6.23c: 可评测模型 = registry active + 有价行 + 可对话 chat 模型
+# 背景 (2026-12-05): get_available_models() 返回全部价行模型 (~169 个),
+# 含大量非 chat 型 (embedding/reranker/image-generation/ocr/audio/纯视觉
+# captioner/lora 等), 淹没评测下拉。评测题库是 5 维对话题, 只对 chat 模型
+# 有意义。筛选: ① registry active (排除孤立价行/退役) ② modality 支持对话
+# (text/multimodal/vision) ③ 模型名排除明确非 chat 类型。
+_NON_CHAT_MODEL_HINTS = (
+    "embedding", "reranker", "image", "ocr", "tts", "asr", "audio",
+    "speech", "video", "i2v", "t2v", "omni", "captioner", "lora", "vl-embed",
+    "moss", "funaudio", "cosyvoice", "kolors", "wan-", "teleai",
+)
+_NON_CHAT_MODALITY = {"embedding", "image_generation", "ocr", "audio"}
+
+
 @router.get("/api/eval/models")
 async def eval_models():
-    """可评测模型列表: 有价行 (可路由) 的 registry 模型 + 模态/能力档."""
+    """可评测模型列表: registry active + 有价行 + 可对话 chat 模型."""
     from evaluation.question_bank import BANK_VERSION, QUESTIONS
     from gateway.router import route_engine
     await route_engine._auto_refresh_if_stale()
     available = set(route_engine.get_available_models())
+
+    def _is_chat(model_id: str, reg) -> bool:
+        if reg is None:
+            return False  # 孤立价行模型 (不在 registry) 无元信息, 不评测
+        if getattr(reg, "status", None) != "active":
+            return False
+        modality = getattr(reg, "modality", None) or "text"
+        if modality in _NON_CHAT_MODALITY:
+            return False
+        low = model_id.lower()
+        return not any(h in low for h in _NON_CHAT_MODEL_HINTS)
+
     items = []
     for m in sorted(available):
         reg = route_engine._registry_cache.get(m)
+        if not _is_chat(m, reg):
+            continue
         items.append({
             "model": m,
             "modality": reg.modality if reg else None,

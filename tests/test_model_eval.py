@@ -601,3 +601,58 @@ def test_run_evaluation_429_all_fail_counted(monkeypatch):
     assert result.errors == len(result.results), "全部题 429 应计为错误"
     # 每题最多 1+retries 次调用
     assert calls["n"] <= len(result.results) * 3
+
+
+# ============================================================ V6.23c 可评测模型筛选
+
+class _RegistryShim:
+    """模拟 registry ORM 对象 (status/modality/tier)."""
+
+    def __init__(self, modality="text", status="active", tier="T2"):
+        self.modality = modality
+        self.status = status
+        self.tier = tier
+
+
+def _fake_registry_router(monkeypatch, models: dict):
+    """registry_cache: model -> _RegistryShim; get_available_models 返回全部 key."""
+    import gateway.router as router_mod
+
+    class _Fake:
+        async def _auto_refresh_if_stale(self):
+            return False
+
+        def get_available_models(self):
+            return sorted(models.keys())
+
+        _registry_cache = dict(models)
+
+    monkeypatch.setattr(router_mod, "route_engine", _Fake())
+    return router_mod
+
+
+def test_eval_models_filters_non_chat(db_session, monkeypatch):
+    """V6.23c: 可评测模型筛选 — 排除 embedding/reranker/image/lora/孤立价行"""
+    import evaluation.report as report
+    from dashboard.routes import eval_models
+
+    monkeypatch.setattr(report, "async_session_factory", lambda: db_session)
+    _fake_registry_router(monkeypatch, {
+        "deepseek-flash": _RegistryShim("multimodal", "active", "T0"),
+        "glm-5.4": _RegistryShim("multimodal", "active", "T0"),
+        "qwen3-8b": _RegistryShim("text", "active", "T4"),
+        "qwen3-embedding-8b": _RegistryShim("embedding", "active", "T4"),
+        "baai-bge-reranker-v2-m3": _RegistryShim("embedding", "active", "T4"),
+        "qwen-image": _RegistryShim("image_generation", "active", "T4"),
+        "lora-qwen2.5-7b-instruct": _RegistryShim("text", "active", "T1"),
+        "deepseek-ocr": _RegistryShim("ocr", "active", "T4"),
+        "orphan-priced-model": None,  # 有价行但不在 registry → 排除
+        "retired-model": _RegistryShim("text", "deprecated", "T2"),  # 非 active → 排除
+    })
+
+    data = asyncio.run(eval_models())
+    got = {i["model"] for i in data["items"]}
+    assert got == {"deepseek-flash", "glm-5.4", "qwen3-8b"}, (
+        f"应只保留 chat+active, 实际 {sorted(got)}"
+    )
+    assert data["count"] == 3

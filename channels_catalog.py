@@ -38,7 +38,8 @@ MODEL_REGISTRY = {
     # --- deepseek 系 ---
     "deepseek-v4-pro": {
         # 2026-11-30 官方公告: 版本升级 DeepSeek-V4-Pro-0813, 模型 ID 不变
-        "tier": "T0", "family": "deepseek", "modality": "multimodal",
+        # 2026-12-05 用户确认: 文本模型 (catalog 曾误标 multimodal, 生产 text 为准)
+        "tier": "T0", "family": "deepseek", "modality": "text",
         "capabilities": ["reasoning", "code", "math", "long_context"],
         "context_length": 1048576,
         "group_priorities": {"tier:flagship": 110},
