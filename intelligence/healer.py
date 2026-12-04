@@ -498,7 +498,7 @@ async def _save_promotion(result: ParseResult, source):
                 )
                 return
 
-            # 去重第二道 (2026-09-09): URL + 内容相似度组合。
+            # 去重第二道 (2026-09-09 初版 / V6.23 升级): URL + 相似度组合。
             # 背景: AI 对同一页面每次生成措辞不同的标题和摘要 (9/8 stepfun 同一事件
             # 重复入库 11 条; 同事件文本相似度实测仅 0.23~0.87, 纯文本阈值不可靠),
             # 精确 title 匹配打不中。同一页面每个轮询周期都会重抓, 真实新优惠即使
@@ -506,6 +506,9 @@ async def _save_promotion(result: ParseResult, source):
             #   - (provider, url) 24h 内                     → 无条件跳过 (同页重解析)
             #   - (provider, url) 7d 内 且相似度 >= 0.50     → 跳过 (跨日同事件)
             #   - 任意 url       7d 内 且相似度 >= 0.70     → 跳过 (同事件多页分发)
+            # V6.23 升级: 相似度取 max(标题, 内容) — 2026-12-04 生产实证 content 是
+            # AI 每轮重新生成的摘要, 措辞漂移大 (实测 0.26~0.71), 仅按内容阈值拦不住
+            # stepfun step-plan 页 11 条近重复; 标题也更稳定, max 后 0.50 全拦。
             from intelligence.differ import compute_similarity
             recent = await session.execute(
                 select(
@@ -526,7 +529,10 @@ async def _save_promotion(result: ParseResult, source):
                         f"[{result.provider or source.provider}] {result.title}"
                     )
                     return
-                sim = compute_similarity(result.content or "", old_content or "")
+                sim = max(
+                    compute_similarity(result.title or "", old_title or ""),
+                    compute_similarity(result.content or "", old_content or ""),
+                )
                 if same_url and sim >= 0.50:
                     logger.info(
                         f"优惠去重(同url相似 {sim:.2f}, promo_id={old_id} {old_title!r}): "

@@ -258,6 +258,10 @@ class Settings(BaseSettings):
     diff_similarity_threshold: float = 0.9  # env: AIMC_DIFF_SIMILARITY_THRESHOLD (低于此值触发解析)
     parse_confidence_threshold: float = 0.8  # env: AIMC_PARSE_CONFIDENCE_THRESHOLD (自愈置信度阈值)
     crawl_enabled: bool = True         # env: AIMC_CRAWL_ENABLED (总开关: False = 跳过所有采集)
+    # V6.23: 解析失败放弃阈值 — 同一变化连续解析失败 N 次后自动提交 hash 放弃,
+    # 避免"永久有变化但永远解析失败"的死循环 (如动态页 hash 每次都变,
+    # AI 又提取不出优惠 → 每小时无限重试白烧解析调用; 生产实证指 stepfun news)。
+    parse_fail_abandon_threshold: int = 5  # env: AIMC_PARSE_FAIL_ABANDON_THRESHOLD
     # V4.8.4: Playwright 进程回收防护
     browser_max_concurrent: int = 4    # env: AIMC_BROWSER_MAX_CONCURRENT (并发 page context 上限)
     browser_fetch_timeout: int = 60    # env: AIMC_BROWSER_FETCH_TIMEOUT (单次 fetch 整体超时, 秒)

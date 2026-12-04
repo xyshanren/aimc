@@ -218,6 +218,8 @@ _ALIGN_DDL = {
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:intel_sources.error_count', 'orm-align')"),
     "ALTER TABLE intel_sources ADD COLUMN consecutive_no_change INTEGER": ("intel_sources", "consecutive_no_change",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:intel_sources.consecutive_no_change', 'orm-align')"),
+    "ALTER TABLE intel_sources ADD COLUMN parse_fail_count INTEGER": ("intel_sources", "parse_fail_count",
+        "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:intel_sources.parse_fail_count', 'orm-align')"),
     "ALTER TABLE intel_sources ADD COLUMN last_changed_at DATETIME": ("intel_sources", "last_changed_at",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:intel_sources.last_changed_at', 'orm-align')"),
     "ALTER TABLE intel_sources ADD COLUMN created_at DATETIME": ("intel_sources", "created_at",

@@ -910,9 +910,27 @@ async def _run_source_task(source):
         if parsed_ok:
             await commit_source_hash(source, content)
         else:
-            logger.warning(
-                f"解析失败, 保留旧 hash 下轮重试: {source.provider}"
-            )
+            # V6.23: 解析失败护栏 — 同一变化连续失败 N 次自动放弃 (提交 hash)
+            # 背景: 动态页 (如 stepfun news) hash 每次抓取都不同, 但 AI 持续
+            # 提取不出优惠 → "保留旧 hash 下轮重试" 变成每小时无限重试, 白烧
+            # 解析调用且 last_check_at 永远不更新 (盲区审计误判源失联)。
+            # 到阈值后提交 hash 放弃该次变化: 放弃的是"这一版页面", 页面真出
+            # 新内容时 hash 又会变 → 重新触发解析, 不吞真实变化。
+            from intelligence.differ import _increment_parse_fail, reset_parse_fail_count
+            fail_count = await _increment_parse_fail(source)
+            threshold = settings.parse_fail_abandon_threshold
+            if fail_count >= threshold:
+                logger.warning(
+                    f"解析连续失败 {fail_count} 次 ≥ {threshold}, 放弃该变化并提交 hash: "
+                    f"{source.provider}"
+                )
+                await commit_source_hash(source, content)
+                await reset_parse_fail_count(source)
+            else:
+                logger.warning(
+                    f"解析失败 ({fail_count}/{threshold}), 保留旧 hash 下轮重试: "
+                    f"{source.provider}"
+                )
 
     except Exception as e:
         # 外层 Exception 是代码 bug，开发者排查用

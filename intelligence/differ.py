@@ -150,6 +150,7 @@ async def _update_source_hash(source, new_hash: str, new_content: Optional[str] 
                 "last_check_at": datetime.now(),
                 "error_count": 0,
                 "consecutive_no_change": 0,  # V4.8.3: 有变化时归零
+                "parse_fail_count": 0,  # V6.23: 解析成功提交时归零
                 # A-2 (2026-09-08): 记录变化检测时间, 供系统级盲区审计判"失明"
                 # 本函数覆盖所有"看到过新内容"的路径 (首次/真变化/相似度噪声跳过),
                 # 只有 hash 完全相同的无变化路径不经过这里
@@ -269,3 +270,52 @@ async def load_no_change_count(source) -> int:
     except Exception:
         pass
     return 0
+
+
+async def _increment_parse_fail(source) -> int:
+    """递增连续解析失败计数 (V6.23: 解析失败护栏)
+
+    变化内容解析失败时调用: DB parse_fail_count += 1, 返回递增后的值。
+    解析成功时由 _update_source_hash 归零 (同 consecutive_no_change 路径)。
+    scheduler 据此判断是否到达阈值 → 放弃该次变化 (提交 hash, 防死循环)。
+    """
+    try:
+        from db.engine import async_session_factory
+        from db import crud
+
+        async with async_session_factory() as session:
+            db_source = await crud.get_intel_source_by_provider_url(
+                session, source.provider, source.url
+            )
+            if db_source:
+                db_source.parse_fail_count = (db_source.parse_fail_count or 0) + 1
+                await session.commit()
+                count = db_source.parse_fail_count
+                logger.debug(
+                    f"解析失败计数: {source.provider} → {count}"
+                )
+                return count
+    except Exception as e:
+        logger.debug(f"递增 parse_fail_count 失败 (非阻断): {e}")
+    return 1
+
+
+async def reset_parse_fail_count(source) -> None:
+    """清零连续解析失败计数 (V6.23)
+
+    解析成功提交 hash 时由 scheduler 显式调用 (走 _update_source_hash 的
+    成功路径已隐式归零, 此函数用于"放弃该次变化"的收口路径, 保持幂等)。
+    """
+    try:
+        from db.engine import async_session_factory
+        from db import crud
+
+        async with async_session_factory() as session:
+            db_source = await crud.get_intel_source_by_provider_url(
+                session, source.provider, source.url
+            )
+            if db_source:
+                db_source.parse_fail_count = 0
+                await session.commit()
+    except Exception as e:
+        logger.debug(f"清零 parse_fail_count 失败 (非阻断): {e}")
