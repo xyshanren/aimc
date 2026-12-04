@@ -847,7 +847,8 @@ class RouteEngine:
         ]
 
     def select_best_channel(self, model: str, messages: Optional[list] = None,
-                            exclude_pairs: Optional[set] = None) -> Optional[dict]:
+                            exclude_pairs: Optional[set] = None,
+                            prefer_nonfree: bool = False) -> Optional[dict]:
         """核心决策：为指定模型选择最优渠道
 
         Args:
@@ -859,6 +860,10 @@ class RouteEngine:
                     400 = client_error 不进 cooldown, 路由重选会把同一条路
                     再选一遍 (生产 2026-10-22 实录: 同一渠道同一模型连撞 3 次
                     400, 白烧 1.9s 且最终仍失败) — 排除后每跳必然换路。
+            prefer_nonfree: V6.23 (2026-12-05) — 评测等低频高价值场景优先选
+                    付费/订阅渠道 (input_price>0), 免费池 (0 元, 共享吞吐限流
+                    频发) 做兜底。生产实证: deepseek-flash 评测选 modelscope 0
+                    元价行 → 单题 429 rate limit。默认 False 不改变生产路由。
 
         Returns:
             最优渠道字典，或 None（无可用渠道）
@@ -956,6 +961,21 @@ class RouteEngine:
                 return fallback
             logger.warning(f"无可用渠道支持模型: {model}")
             return None
+
+        # 1.5 V6.23: prefer_nonfree — 评测等低频高价值场景优先选付费/订阅渠道
+        # 免费池 (input_price=0, 共享吞吐) 限流频发 (生产 2026-12-04 实证:
+        # deepseek-flash 评测选 modelscope 0 元价行 → 单题 429 rate limit),
+        # 评测 16 题成本 ~¥0.1, 稳定性 >> 便宜。仅"有付费候选"时收敛到付费子集
+        # (全被冷却/配额过滤后自然回落免费候选, 不饿死)。
+        if prefer_nonfree:
+            _paid = [(ch, p) for ch, p in candidates
+                     if (p.get("input_price") or 0) > 0]
+            if _paid:
+                candidates = _paid
+                logger.info(
+                    f"[V6.23 prefer_nonfree] {model} 收敛到付费渠道 "
+                    f"{[ch['name'] for ch, _ in _paid]} (评测等低频场景)"
+                )
 
         # 2. 冷却/频限过滤
         from gateway.limiter import rate_limiter
@@ -1631,7 +1651,8 @@ class RouteEngine:
 
     def select_channel(self, model: str, prefs: Optional[dict] = None,
                       messages: Optional[list] = None,
-                      exclude_pairs: Optional[set] = None) -> Optional[dict]:
+                      exclude_pairs: Optional[set] = None,
+                      prefer_nonfree: bool = False) -> Optional[dict]:
         """Phase 2.4 入口: 按 model 字符串分发
 
         - "tier:xxx" / "scene:xxx" → _select_by_group (组路由 + fallback chain)
@@ -1665,7 +1686,9 @@ class RouteEngine:
             return self._select_by_group(group_model, prefs=prefs, messages=messages,
                                          exclude_pairs=exclude_pairs)
         # 精确模型路由 Phase 2.6 不实现偏好 (跟 design §4.5 一致)
-        return self.select_best_channel(model, messages=messages, exclude_pairs=exclude_pairs)
+        return self.select_best_channel(model, messages=messages,
+                                        exclude_pairs=exclude_pairs,
+                                        prefer_nonfree=prefer_nonfree)
 
     def _maybe_rotate_taotoken_buckets(
         self, candidates: list, messages: Optional[list],

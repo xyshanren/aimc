@@ -508,3 +508,96 @@ def test_eval_run_start_202_and_409(db_session, monkeypatch):
     with pytest.raises(HTTPException) as ei:
         asyncio.run(_run2())
     assert ei.value.status_code == 404
+
+
+# ============================================================ V6.23 评测渠道优化
+
+class _RecordingRouter:
+    """记录 select_channel 收到的 prefer_nonfree 参数."""
+
+    def __init__(self, modality="multimodal"):
+        import types as _t
+        self._registry_cache = {"deepseek-flash": _t.SimpleNamespace(modality=modality)}
+        self.calls = []
+
+    async def _auto_refresh_if_stale(self):
+        return False
+
+    def select_channel(self, model, messages=None, *a, **k):
+        self.calls.append({"model": model, "prefer_nonfree": k.get("prefer_nonfree")})
+        return {
+            "name": "deepseek_official",
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "k",
+            "_channel_model": "deepseek-flash",
+        }
+
+
+def test_run_evaluation_passes_prefer_nonfree(monkeypatch):
+    """V6.23: run_evaluation 渠道选择应传 prefer_nonfree=True (评测低频, 稳定优先)."""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+
+    fake = _RecordingRouter()
+    monkeypatch.setattr(router_mod, "route_engine", fake)
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+    monkeypatch.setattr(runner, "_call_upstream", _fake_upstream)
+
+    asyncio.run(runner.run_evaluation("deepseek-flash", judge=_fake_judge))
+
+    assert fake.calls, "select_channel 应被调用"
+    assert all(c["prefer_nonfree"] is True for c in fake.calls), \
+        "评测渠道选择应传 prefer_nonfree=True"
+
+
+def test_run_evaluation_429_retry(monkeypatch):
+    """V6.23: 单题 429 退避重试 — 第 1 次 429, 重试成功 → 题目得分不丢."""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    from config import settings
+
+    monkeypatch.setattr(settings, "eval_retry_429", 2, raising=False)
+    monkeypatch.setattr(router_mod, "route_engine",
+                        _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+
+    calls = {"n": 0}
+
+    async def _flaky_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        prompt = messages[0]["content"]
+        prompt = prompt[0]["text"] if isinstance(prompt, list) else prompt
+        if calls["n"] == 1 and "三个苹果" in prompt:  # 首题 r1 第一次 429
+            return None, "HTTP 429: rate limited"
+        return await _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout)
+
+    monkeypatch.setattr(runner, "_call_upstream", _flaky_upstream)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.errors == 0, "429 首击应重试成功, 不计为错误"
+    assert calls["n"] >= 2, "应发生至少一次重试"
+
+
+def test_run_evaluation_429_all_fail_counted(monkeypatch):
+    """V6.23: 重试耗尽仍 429 → 计为 errored 题目, 不无限重试."""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    from config import settings
+
+    monkeypatch.setattr(settings, "eval_retry_429", 2, raising=False)
+    monkeypatch.setattr(router_mod, "route_engine",
+                        _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+
+    calls = {"n": 0}
+
+    async def _always_429(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        return None, "HTTP 429: rate limited"
+
+    monkeypatch.setattr(runner, "_call_upstream", _always_429)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.errors == len(result.results), "全部题 429 应计为错误"
+    # 每题最多 1+retries 次调用
+    assert calls["n"] <= len(result.results) * 3

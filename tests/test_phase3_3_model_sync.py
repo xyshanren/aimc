@@ -516,6 +516,81 @@ def test_process_promotion_bad_json():
 
 
 # ============================================================
+# Test 11: V6.23 幽灵成员护栏 — 无可用渠道的新模型不入组
+# ============================================================
+def test_process_no_channel_new_model_stays_out_of_group():
+    """V6.23: 高置信度 T0 但无可用渠道 → registry 建行但不入组。
+
+    生产实证 (2026-12-05): kimi-k3.1-pro / kimi-k3.1-pro-highspeed 被
+    intel_auto 加进 tier:flagship 但没有任何价行 (catalog 预告未接渠道),
+    成为"幽灵成员" (路由永远选不中, 只污染组成员表 + 误导看板)。
+    """
+    state = _install_mock_db()
+    state.setdefault("channel_supply", {})["Pro/Qwen/Qwen3-235B"] = False  # 无渠道
+    from intelligence.model_sync import process_model_item
+    from schemas.intel import ModelIntelItem
+
+    item = ModelIntelItem(
+        model_id="Pro/Qwen/Qwen3-235B", family="qwen",
+        inferred_tier="T0", capabilities=["reasoning", "code"],
+        context_length=128000, confidence=0.95, confidence_level="high",
+    )
+
+    class _S:
+        pass
+
+    result = asyncio.run(process_model_item(_S(), item))
+    assert result.action == "auto_joined"
+    # registry 建行但 status=inactive (无渠道)
+    assert result.model_id in state["registry"]
+    assert state["registry"][result.model_id]["status"] == "inactive"
+    # 不入任何组 (幽灵成员护栏)
+    members_for_model = [
+        k for k in state["members"].keys() if k[1] == result.model_id
+    ]
+    assert members_for_model == [], (
+        f"无渠道模型不应入组, 实际 members={members_for_model}"
+    )
+    print("  [OK] 无渠道 T0 新模型: registry inactive + 不入组")
+
+
+def test_process_channel_restored_joins_group():
+    """V6.23: 无渠道模型渠道恢复后 (复扫) 自动入组 — 护栏不误伤正常路径."""
+    state = _install_mock_db()
+    state.setdefault("channel_supply", {})["Pro/Qwen/Qwen3-235B"] = False
+    from intelligence.model_sync import process_model_item
+    from schemas.intel import ModelIntelItem
+
+    item = ModelIntelItem(
+        model_id="Pro/Qwen/Qwen3-235B", family="qwen",
+        inferred_tier="T0", capabilities=["reasoning", "code"],
+        context_length=128000, confidence=0.95, confidence_level="high",
+    )
+
+    class _S:
+        pass
+
+    # 第一轮: 无渠道 → 不入组, registry inactive
+    asyncio.run(process_model_item(_S(), item))
+    assert not any(
+        k[1] == "Pro/Qwen/Qwen3-235B"
+        for k in state["members"].keys()
+    )
+
+    # 用户配好渠道 (价行落库) → 复扫
+    state["channel_supply"]["Pro/Qwen/Qwen3-235B"] = True
+    result2 = asyncio.run(process_model_item(_S(), item))
+    assert result2.action == "auto_joined"
+    members_after = [
+        k for k in state["members"].keys() if k[1] == "Pro/Qwen/Qwen3-235B"
+    ]
+    assert members_after, (
+        f"渠道恢复后复扫应自动入组, 实际 members={members_after}"
+    )
+    print("  [OK] 渠道恢复后复扫自动入组 (护栏不误伤)")
+
+
+# ============================================================
 # Test 10: process_promotion 端到端 multi-model
 # ============================================================
 def test_process_promotion_end_to_end():

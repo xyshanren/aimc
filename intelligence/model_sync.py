@@ -417,6 +417,9 @@ async def process_model_item(
     # 3) 高置信度入组
     target_group = await _find_target_group(session, item.inferred_tier)
     existing = await crud.get_model_registry(session, model_id)
+    # V6.23: channel_ok 统一初始化 — new 分支首部赋值 / else 分支 inactive 重算;
+    # 老模型 active 直行入组 (已有价行, 不属幽灵); 初始 False 兜底无渠道不入组。
+    channel_ok = False
     if not existing:
         # V4.8.6: 入库前校验渠道可用性 — 无可用渠道时 status=inactive,
         # 路由 cache 只加载 status=active 的模型, inactive 模型天然不会被选中.
@@ -460,6 +463,8 @@ async def process_model_item(
     else:
         # V4.8.6: 渠道恢复 — 之前因无渠道以 inactive 入库的模型,
         # 用户配好渠道后下次扫描在这里自动翻 active.
+        # V6.23: channel_ok 语义补全 — 老模型 active = 已有价行 (非幽灵),
+        # 直行入组; 仅 inactive (无渠道占位) 需要重算渠道可用性。
         if existing.status == "inactive":
             channel_ok = await crud.has_available_channel(session, model_id)
             if channel_ok:
@@ -468,6 +473,8 @@ async def process_model_item(
                     "渠道恢复: model=%s inactive -> active (用户已配置可用渠道)",
                     model_id,
                 )
+        else:
+            channel_ok = True
 
         # P0-5 fix: 字段变更全部走 model_capabilities_log (approved=0 等待人工),
         # 不直接 mutate existing.* (之前 context_length / modality 绕过审批,
@@ -524,16 +531,32 @@ async def process_model_item(
         )
 
     # 自动入组 (仅当找到对应 tier: 组)
+    # V6.23 (2026-12-05): 无可用渠道的模型不入组 — 生产实证 kimi-k3.1-pro /
+    # kimi-k3.1-pro-highspeed 被 intel_auto 加进 tier:flagship 但没有任何价行
+    # (catalog 预告未接渠道), 成为"幽灵成员": 路由永远选不中 (无候选), 只污染
+    # 组成员表 + 误导看板。无渠道模型 registry status=inactive (上面已写), 由
+    # scheduler 周期复扫在用户配好渠道后自动翻 active 再入组 (else 分支的
+    # "渠道恢复" 路径)。首个权威渠道行建立后, 复扫命中 existing + channel_ok,
+    # 此时才允许入组。
+    # 注意: channel_ok 只在 if not existing 首部 (新模型) / else 分支 status
+    # inactive 重算 (老模型) 两处赋值; 需保证判定前一定有值 → 老模型 active
+    # 直行入组 (它已有价行, 不属幽灵), 用 () or False 兜底防 NameError。
     if target_group:
-        joined = await crud.add_model_group_member(
-            session, target_group, model_id,
-            priority=100, weight=1.0, added_by="intel_auto",
-        )
-        if joined:
+        if not channel_ok:
             logger.info(
-                "自动入组: model=%s -> group=%s (conf=%.2f)",
-                model_id, target_group, item.confidence,
+                "模型无可用渠道, 暂不入组 (等渠道配好后复扫自动入组): "
+                "model=%s target_group=%s", model_id, target_group,
             )
+        else:
+            joined = await crud.add_model_group_member(
+                session, target_group, model_id,
+                priority=100, weight=1.0, added_by="intel_auto",
+            )
+            if joined:
+                logger.info(
+                    "自动入组: model=%s -> group=%s (conf=%.2f)",
+                    model_id, target_group, item.confidence,
+                )
     else:
         logger.debug(
             "未找到 tier=%s 对应组, model=%s 暂不入组",

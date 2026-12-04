@@ -242,7 +242,11 @@ async def run_evaluation(
         probe_messages = [{"role": "user", "content": [
             {"type": "text", "text": "ping"},
             {"type": "image_url", "image_url": {"url": _1PX_PNG}}]}]
-    ch = route_engine.select_channel(model, messages=probe_messages)
+    ch = route_engine.select_channel(
+        model,
+        messages=probe_messages,
+        prefer_nonfree=getattr(settings, "eval_prefer_nonfree", True),
+    )
     results: list[QuestionResult] = []
     if ch is None:
         logger.warning("评测 %s: 无可用渠道", model)
@@ -271,8 +275,17 @@ async def run_evaluation(
             image_uri = build_image(q.image) if q.image else None
             messages = build_messages(q, image_uri)
             t0 = time.time()
-            data, err = await _call_upstream(base_url, api_key, upstream, messages,
-                                             q.max_tokens, timeout=settings.request_timeout)
+            # V6.23: 单题 429 退避重试 (免费池限流通常是瞬时; 评测低频, 重试值得)
+            retries = int(getattr(settings, "eval_retry_429", 0))
+            data = None
+            err = None
+            for attempt in range(retries + 1):
+                data, err = await _call_upstream(base_url, api_key, upstream, messages,
+                                                 q.max_tokens, timeout=settings.request_timeout)
+                if not err or "429" not in err:
+                    break
+                if attempt < retries:
+                    await asyncio.sleep(2 ** attempt)  # 1s, 2s 退避
             latency = int((time.time() - t0) * 1000)
             if err:
                 return QuestionResult(q, 0.0, f"调用失败: {err}",
