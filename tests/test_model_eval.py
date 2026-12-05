@@ -190,15 +190,17 @@ def test_bank_m1_accepts_red_family():
 
 def test_bank_c3_static_only_checks_structure():
     """c3_bugfix: 保护形态不唯一 (实测 M4 每次写法不同) → 静态只验结构,
-    有没有空值保护交裁判 (2026-12-04 冒烟两次调整后的最终形态)。"""
+    有没有空值保护交裁判 (2026-12-04 冒烟两次调整后的最终形态)。
+    V6.23i: 无裁判 (judge_fn=None) 现标 unavailable 不计入 → 静态满分即 1.0
+    (旧语义无裁判给 0 分合成 0.3 — 已废弃, 裁判缺失不该当能力扣分)。"""
     from evaluation.graders import grade_question
     from evaluation.question_bank import question_by_id
     q = question_by_id("c3_bugfix")
     guarded = ("```python\ndef average(nums):\n    if not nums:\n        return 0\n"
                "    return sum(nums) / len(nums)\n```")
     r = asyncio.run(grade_question(q, guarded, judge_fn=None))
-    # 静态部分满分 (0.3 权重), llm_judge 无裁判给 0 → 合成 0.3
-    assert abs(r.score - 0.3) < 1e-6
+    # 静态部分满分, llm_judge 不可用不计入 → 重新归一化 = 1.0
+    assert abs(r.score - 1.0) < 1e-6
 
 
 def test_grade_llm_judge_with_fake_judge():

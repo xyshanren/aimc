@@ -33,10 +33,11 @@ from typing import Any, Optional
 #   新增 9 题: r7 七步链式算术 / r8 九位大数乘法 / r9 真假话约束推理 (枚举验证
 #   唯一解) / r10 组合计数 / l4 2000 段 4 针干扰 / l5 跨针求和 / i5 五重约束 /
 #   m5 4×4 计数 / m6 网格序列读取。所有答案已用 Python 验证。
-# 2026-12-05.3 (V6.23h.1): 首轮实测修正 — i5_multi_constraint 误加 must_match
-#   '缓存' 致 4 模型恒得 0.86 (题问"缓存的优点", 优点描述不含"缓存"二字很正常)。
-#   移除该条 + 其余约束生效。BANK_VERSION bump 让新旧分数不可比。
-BANK_VERSION = "2026-12-05.3"
+# 2026-12-05.4 (V6.23i P2): 代码题接入沙箱执行 — c1_balanced / c5_lru_cache 从
+#   "静态结构 + 宽泛裁判" (10 档模型全满分) 改为 "静态结构 + 沙箱确定性 tests +
+#   (c5) O(1) 复杂度裁判"。沙箱 = AST 白名单 + 受限子进程 (见 sandbox.py)。
+#   同版本 c1 增加 6 个 test (含错配 '([)]'/'[(])'), c5 增加 4 个功能 test。
+BANK_VERSION = "2026-12-05.4"
 
 
 @dataclass(frozen=True)
@@ -226,15 +227,25 @@ _CODE = [
         prompt=("用 Python 写一个函数 is_balanced(s)，判断字符串中的括号 ()[]{} 是否匹配闭合。"
                 "只输出代码块，不要解释。"),
         grader=[
-            {"type": "code_static", "weight": 0.4,
+            # V6.23i (P2): 沙箱执行替代宽泛裁判 — 10 档模型实测旧 grader 全满分,
+            # 真跑确定性 tests 才能区分 (含"pop 不校验类型"这类隐蔽 bug)。
+            {"type": "code_static", "weight": 0.15,
              "must_compile": True, "must_contain": ["def is_balanced"]},
-            {"type": "llm_judge", "weight": 0.6,
-             "rubric": ("满分: 代码正确处理 ()[]{} 混合嵌套、含未闭合/多余右括号/空串等边界，"
-                        "通常用栈实现且最终检查栈空。"
-                        "逻辑有明显 bug (如只计数不匹配类型、忘记检查残留左括号) 给 0.3; 不可运行给 0。")},
+            {"type": "code_exec", "weight": 0.85, "tests": [
+                {"code": "print(is_balanced('()[]{}'))", "expect": "True"},
+                {"code": "print(is_balanced('([)]'))", "expect": "False"},
+                {"code": "print(is_balanced('[(])'))", "expect": "False"},
+                {"code": "print(is_balanced(''))", "expect": "True"},
+                {"code": "print(is_balanced('((('))", "expect": "False"},
+                {"code": "print(is_balanced('a(b)c[d]'))", "expect": "True"},
+                # 计数平衡但顺序错 — 专打"只数括号"的实现
+                {"code": "print(is_balanced('}{'))", "expect": "False"},
+                {"code": "print(is_balanced('())('))", "expect": "False"},
+            ]},
         ],
         max_tokens=1024,
-        notes="经典栈题, 静态检查 + 裁判双评",
+        notes=("经典栈题。V6.23i: 静态结构 0.15 + 沙箱执行 0.85 (6 个确定性 test, "
+               "含错配 '([)]'/'[(])' — 只数括号或 pop 不验类型的实现会被抓住)。"),
     ),
     Question(
         id="c2_sql",
@@ -305,19 +316,35 @@ _CODE = [
                 "3. put(key, value) 写入；容量满时淘汰最久未使用的键\n"
                 "要求 get 和 put 都是 O(1)。只输出代码块，不要解释。"),
         grader=[
-            {"type": "code_static", "weight": 0.3, "must_compile": True,
+            # V6.23i (P2): 功能正确性由沙箱跑确定性 tests; O(1) 复杂度仍交裁判
+            # (功能测试测不出复杂度, list 模拟也能过功能用例)。
+            {"type": "code_static", "weight": 0.15, "must_compile": True,
              "must_contain": ["class LRUCache", "def get", "def put"]},
-            {"type": "llm_judge", "weight": 0.7,
-             "rubric": ("满分: 用 dict + 双向链表 (或 OrderedDict) 实现 O(1) get/put, "
-                        "正确处理 ①容量满淘汰最久未用 ②get 命中也要更新最近使用顺序 "
-                        "③put 已存在的键要更新值且刷新顺序 ④capacity=1 边界。"
-                        "用 list 模拟队列 (O(n) 查找) 给 0.5; 只用 dict 不维护顺序 (淘汰随机) 给 0.2; "
-                        "无法运行给 0。")},
+            {"type": "code_exec", "weight": 0.60, "tests": [
+                # 核心淘汰语义 + get 刷新顺序
+                {"code": ("c = LRUCache(2)\nc.put(1, 1)\nc.put(2, 2)\n"
+                          "print(c.get(1))\nc.put(3, 3)\nprint(c.get(2))\nprint(c.get(3))"),
+                 "expect": "1\n-1\n3"},
+                # capacity=1 边界
+                {"code": ("c = LRUCache(1)\nc.put(1, 1)\nc.put(2, 2)\nprint(c.get(1))\nprint(c.get(2))"),
+                 "expect": "-1\n2"},
+                # put 已存在键 → 更新值且刷新顺序
+                {"code": ("c = LRUCache(2)\nc.put(1, 1)\nc.put(2, 2)\n"
+                          "c.put(1, 10)\nc.put(3, 3)\nprint(c.get(2))\nprint(c.get(1))"),
+                 "expect": "-1\n10"},
+                # 未命中返回 -1
+                {"code": "c = LRUCache(2)\nprint(c.get(99))", "expect": "-1"},
+            ]},
+            {"type": "llm_judge", "weight": 0.25,
+             "rubric": ("只看复杂度与实现方式 (功能正确性已由沙箱验证, 不必重判): "
+                        "用 dict + 双向链表 或 OrderedDict (move_to_end/popitem) 实现 O(1) "
+                        "get/put → 满分; 用 list 扫描模拟 LRU (O(n) 查找/移动) → 0.4; "
+                        "其他非 O(1) 实现 → 0.6。")},
         ],
         max_tokens=1536,
-        notes=("V6.23f 旗舰区分题: LRU 的 O(1) 实现需要 dict+双向链表协同, "
-               "flash 级模型常写成 list 扫描 (O(n)) 或忘记 get 也要刷新顺序。"
-               "静态只验结构, 正确性交裁判 (修法形态不唯一: 手写链表 / OrderedDict 都对)。"),
+        notes=("V6.23f/i: LRU 的 O(1) 实现需要 dict+双向链表协同。V6.23i 改为 "
+               "静态结构 0.15 + 沙箱功能 0.60 (4 个确定性 test: 淘汰/get刷新/update/"
+               "未命中) + 裁判 0.25 (只看 O(1) 复杂度 — 功能已由沙箱兜底)。"),
     ),
 ]
 

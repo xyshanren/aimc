@@ -160,6 +160,24 @@ def _grade_code_static(spec: dict, output: str, judge_fn: Optional[Callable] = N
     return GradeResult(_score_from_checks(passed, len(checks)), detail)
 
 
+def _grade_code_exec(spec: dict, output: str, judge_fn: Optional[Callable] = None,
+                     question: Optional[Question] = None) -> GradeResult:
+    """V6.23i: 沙箱执行评分 (P2) — AST 白名单预检 + 受限子进程跑确定性 tests.
+
+    替代"静态只验结构 + 裁判给分宽"的旧模式 (实测 10 档模型代码题全满分)。
+    spec: {"tests": [{"code": "print(f(1))", "expect": "1"}, ...]}
+
+    安全: 见 evaluation/sandbox.py 四层防御 (AST 白名单 / 进程隔离 /
+    资源限制 / tests 是我们写的可信断言)。恶意代码静态预检直接 0 分不执行。
+    """
+    from evaluation.sandbox import evaluate_solution
+    tests = spec.get("tests") or []
+    if not tests:
+        return GradeResult(0.0, "code_exec: 未配置 tests")
+    res = evaluate_solution(output, tests)
+    return GradeResult(res["score"], f"code_exec: {res['detail']}")
+
+
 _TRUNCATE = 3000  # 送裁判前截断, 防超长输出撑爆 judge 上下文
 
 
@@ -167,7 +185,9 @@ async def _grade_llm_judge(spec: dict, output: str,
                            judge_fn: Optional[Callable],
                            question: Optional[Question] = None) -> GradeResult:
     if judge_fn is None:
-        return GradeResult(0.0, "llm_judge: 未提供 judge_fn")
+        # V6.23i: 未提供裁判 = 裁判不可用 (不记 0 分拉低题目), 与故障同语义
+        return GradeResult(0.0, "llm_judge: 未提供 judge_fn (不计入)",
+                           unavailable=True)
     # 可选的硬性前置检查: must_match 未命中直接判 0 (防"格式对内容错")
     if spec.get("must_match"):
         m = re.search(str(spec["must_match"]), output, re.S)
@@ -194,6 +214,7 @@ JUDGE_TYPES = {
     "json": _grade_json,
     "constraints": _grade_constraints,
     "code_static": _grade_code_static,
+    "code_exec": _grade_code_exec,
     "llm_judge": _grade_llm_judge,
 }
 
