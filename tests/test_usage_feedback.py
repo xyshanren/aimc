@@ -96,6 +96,42 @@ def test_collect_usage_aggregates(db_session):
     assert s.avg_latency_ms() is not None
 
 
+# ============================================================ transcript 行为信号 (V6.23k)
+
+async def _seed_transcripts(db_session, model_col, skeleton, status, ts=None):
+    from db.models import RequestTranscript
+    db_session.add(RequestTranscript(
+        model=model_col, message_skeleton=skeleton, status_code=status,
+        request_body="x", response_body="", created_at=ts or datetime.now()))
+    await db_session.commit()
+
+
+def test_collect_transcript_signals_from_skeleton(db_session):
+    """V6.23k: 深度/工具信号从 skeleton 汇总 token 取, 按 m~ 解析后模型聚合."""
+    from evaluation.usage_feedback import collect_transcript_signals
+
+    async def _run():
+        # 组路由: model 列是 tier:xxx, 必须按 m~ 归到 deepseek-flash
+        await _seed_transcripts(db_session, "tier:strong",
+                                "s~u=221,tc=3,tr=3|m~deepseek-flash|tools=2|user~str", 200)
+        await _seed_transcripts(db_session, "tier:strong",
+                                "s~u=228,tc=2,tr=2|m~deepseek-flash|a~tc[t1]~str", 429)
+        # 旧行无汇总: model 列是精确路由名 (V6.23k 前), a~tc token 兜底记工具回合
+        await _seed_transcripts(db_session, "deepseek-flash", "a~tc[t1]~str", 200)
+        # 无 m~ + tier 组名 → 丢弃 (无法归模型)
+        await _seed_transcripts(db_session, "tier:weak", "s~u=3,tc=0,tr=0|user~str", 200)
+        return await collect_transcript_signals(db_session, window_days=14)
+
+    sig = asyncio.run(_run())
+    assert set(sig) == {"deepseek-flash"}, f"应按 m~ 归并, 实际 {set(sig)}"
+    s = sig["deepseek-flash"]
+    assert s.samples == 3
+    assert s.depth_median == 224, f"深度中位应为 median([221,228])=224, 实际 {s.depth_median}"
+    assert s.tool_rounds == 3, "3 个工具回合 (2 汇总 + 1 旧行兜底)"
+    assert s.tool_fail == 1
+    assert abs(s.tool_fail_rate - 1 / 3) < 1e-6
+
+
 # ============================================================ 规则
 
 def _ctx(member_of=None, registry_tier=None, eval_tier=None, member_since=None):

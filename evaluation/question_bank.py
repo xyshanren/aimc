@@ -37,7 +37,11 @@ from typing import Any, Optional
 #   "静态结构 + 宽泛裁判" (10 档模型全满分) 改为 "静态结构 + 沙箱确定性 tests +
 #   (c5) O(1) 复杂度裁判"。沙箱 = AST 白名单 + 受限子进程 (见 sandbox.py)。
 #   同版本 c1 增加 6 个 test (含错配 '([)]'/'[(])'), c5 增加 4 个功能 test。
-BANK_VERSION = "2026-12-05.4"
+# 2026-12-06.1 (V6.23l): 脚本化多步任务 (用户拍板) — c6_log_pipeline 日志解析
+#   聚合 / c7_state_machine 任务状态机链。需求背景: 单轮知识题在顶端拉不开
+#   (qwen3.5-4b 90 分并列旗舰), 真实用量信号 (P3 第 1 步) 证明纵深区分来自
+#   "多步流水线/长会话" 行为面; 这两题是多步管线的最小脚本化形态, 确定性判。
+BANK_VERSION = "2026-12-06.1"
 
 
 @dataclass(frozen=True)
@@ -345,6 +349,87 @@ _CODE = [
         notes=("V6.23f/i: LRU 的 O(1) 实现需要 dict+双向链表协同。V6.23i 改为 "
                "静态结构 0.15 + 沙箱功能 0.60 (4 个确定性 test: 淘汰/get刷新/update/"
                "未命中) + 裁判 0.25 (只看 O(1) 复杂度 — 功能已由沙箱兜底)。"),
+    ),
+    # V6.23l (2026-12-06): 脚本化多步任务 (用户拍板"少量脚本化多步题") —
+    # 单轮给任务描述, 模型产出完整实现, 沙箱跑确定性 tests。测"解析+聚合"与
+    # "状态流转"这类多步流水线, 比单函数题多一步规划; 仍走精确输出+确定性可判。
+    Question(
+        id="c6_log_pipeline",
+        dimension="code",
+        weight=1.0,
+        prompt=("用 Python 实现函数 analyze_logs(text)。输入是多行日志文本，每行格式为 "
+                "`[级别] 组件名 消息`（例：`[ERROR] api_svc timeout`），级别只可能是 "
+                "ERROR/WARN/INFO/DEBUG（大写）。要求返回 dict：\n"
+                "1. \"levels\": 各级别出现次数，如 {\"ERROR\": 1}\n"
+                "2. \"top\": 出现次数最多的组件名；并列取字典序最小；无有效行返回 \"\"\n"
+                "3. \"errors\": 级别为 ERROR 的行数\n"
+                "空文本返回 {\"levels\": {}, \"top\": \"\", \"errors\": 0}。"
+                "只输出代码块，不要解释。"),
+        grader=[
+            {"type": "code_static", "weight": 0.15,
+             "must_compile": True, "must_contain": ["def analyze_logs"]},
+            {"type": "code_exec", "weight": 0.85, "tests": [
+                {"code": "import json; print(json.dumps(analyze_logs(''), sort_keys=True))",
+                 "expect": '{"errors": 0, "levels": {}, "top": ""}'},
+                {"code": "import json; print(json.dumps(analyze_logs('[ERROR] api_svc timeout'), sort_keys=True))",
+                 "expect": '{"errors": 1, "levels": {"ERROR": 1}, "top": "api_svc"}'},
+                {"code": ("import json; print(json.dumps(analyze_logs("
+                           "'[INFO] auth_svc ok\\n[INFO] db_svc ok\\n[ERROR] auth_svc boom'), sort_keys=True))"),
+                 "expect": '{"errors": 1, "levels": {"ERROR": 1, "INFO": 2}, "top": "auth_svc"}'},
+                # 并列取字典序最小 (zebra vs alpha 各 1 次)
+                {"code": ("import json; print(json.dumps(analyze_logs("
+                           "'[WARN] zebra slow\\n[WARN] alpha ok'), sort_keys=True))"),
+                 "expect": '{"errors": 0, "levels": {"WARN": 2}, "top": "alpha"}'},
+                # 空行容错 + DEBUG 计数
+                {"code": ("import json; print(json.dumps(analyze_logs("
+                           "'\\n[DEBUG] cache hit\\n  \\n[DEBUG] cache miss'), sort_keys=True))"),
+                 "expect": '{"errors": 0, "levels": {"DEBUG": 2}, "top": "cache"}'},
+                {"code": ("import json; print(json.dumps(analyze_logs("
+                           "'[ERROR] a x\\n[ERROR] b x\\n[WARN] a y'), sort_keys=True))"),
+                 "expect": '{"errors": 2, "levels": {"ERROR": 2, "WARN": 1}, "top": "a"}'},
+            ]},
+        ],
+        max_tokens=1536,
+        notes=("V6.23l: 多步流水线 — 解析行 → 聚合级别/组件 → 并列挑字典序最小。"
+               "纯确定性, 沙箱 6 个 test 覆盖 空/单行/多组件/并列/空行容错/多错误。"),
+    ),
+    Question(
+        id="c7_state_machine",
+        dimension="code",
+        weight=1.0,
+        prompt=("用 Python 实现函数 apply_chain(start, events)。任务状态机合法转移：\n"
+                "draft --submit--> review\n"
+                "review --approve--> published\n"
+                "review --reject--> draft\n"
+                "published --unpublish--> draft\n"
+                "draft --delete--> deleted\n"
+                "review --delete--> deleted\n"
+                "其他组合（含 deleted 状态的任何操作、published 的 delete 等）保持当前状态不变（忽略）。"
+                "start 为初始状态字符串，events 为操作字符串列表，依次执行，返回最终状态字符串。"
+                "只输出代码块，不要解释。"),
+        grader=[
+            {"type": "code_static", "weight": 0.15,
+             "must_compile": True, "must_contain": ["def apply_chain"]},
+            {"type": "code_exec", "weight": 0.85, "tests": [
+                {"code": "print(apply_chain('draft', []))", "expect": "draft"},
+                {"code": "print(apply_chain('draft', ['submit', 'approve']))", "expect": "published"},
+                # 含拒绝回退的多步链
+                {"code": "print(apply_chain('draft', ['submit', 'reject', 'submit', 'approve']))",
+                 "expect": "published"},
+                # 非法转移忽略 (review 无 unpublish)
+                {"code": "print(apply_chain('review', ['submit', 'unpublish']))", "expect": "review"},
+                # published 无 delete → 忽略
+                {"code": "print(apply_chain('published', ['delete']))", "expect": "published"},
+                # 正向覆盖 unpublish 回退 (漏该转移的实现会测出)
+                {"code": "print(apply_chain('published', ['unpublish']))", "expect": "draft"},
+                # deleted 终态, 任何操作不复活
+                {"code": "print(apply_chain('deleted', ['submit', 'approve']))", "expect": "deleted"},
+                {"code": "print(apply_chain('review', ['delete']))", "expect": "deleted"},
+            ]},
+        ],
+        max_tokens=1536,
+        notes=("V6.23l: 状态机 + 多步链 — 转移表 + 忽略非法。沙箱 7 个 test 覆盖 "
+               "空链/合法链/回退链/非法忽略/终态不复活/删除分支。"),
     ),
 ]
 

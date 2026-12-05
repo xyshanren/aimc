@@ -2589,19 +2589,36 @@ async function loadJobsHealth() {
             summary.innerHTML = parts.length ? parts.join(' · ') : '—';
         }
 
-        // --- 全量任务表 (失败未恢复置顶) ---
-        const sorted = jobs.slice().sort((a, b) => {
-            const fa = a.last_error_at && a.last_error_at > (a.last_success_at || '');
-            const fb = b.last_error_at && b.last_error_at > (b.last_success_at || '');
-            if (fa !== fb) return fa ? -1 : 1;
-            return (b.last_run_at || '').localeCompare(a.last_run_at || '');
-        });
+        // --- 全量任务表 (优先级: 失败中 > 过期 > 注意 > 从未成功 > 健康) ---
+        // V6.23l (2026-12-06): 摘要有「注意 N / 过期 N」但列表此前只按 last_error
+        // 分绿红点 — warning/stale 任务最后一次执行成功时显示绿点, 根本找不到。
+        // 改为: 圆点按后端 health 三态着色 + 任务名挂徽标, 排序按严重度下沉。
+        const _sev = (j) => {
+            if (j.last_error_at && (!j.last_success_at || j.last_error_at > j.last_success_at)) return 0; // 失败中
+            if (j.health === 'stale') return 1;      // 过期 (数据久未产出)
+            if (j.health === 'warning') return 2;    // 注意
+            if (j.health === 'unknown') return 3;    // 从未成功
+            return 4;                                // 健康
+        };
+        const _dotColor = (j) => {
+            if (j.last_error_at && (!j.last_success_at || j.last_error_at > j.last_success_at)) return 'var(--color-danger)';
+            if (j.health === 'stale') return 'var(--color-danger)';
+            if (j.health === 'warning') return 'var(--color-warning)';
+            if (j.health === 'unknown') return 'var(--text-muted)';
+            return 'var(--color-success)';
+        };
+        const _healthTag = (j) => {
+            if (j.health === 'stale') return '<span class="badge badge-danger" style="margin-left:6px;font-size:10px;">过期</span>';
+            if (j.health === 'warning') return '<span class="badge badge-warn" style="margin-left:6px;font-size:10px;">注意</span>';
+            if (j.health === 'unknown') return '<span class="badge" style="margin-left:6px;font-size:10px;">从未成功</span>';
+            return '';
+        };
+        const sorted = jobs.slice().sort((a, b) =>
+            (_sev(a) - _sev(b)) || (b.last_run_at || '').localeCompare(a.last_run_at || ''));
         let html = '';
         for (const j of sorted) {
             const failing = j.last_error_at && (!j.last_success_at || j.last_error_at > j.last_success_at);
-            const dot = failing
-                ? '<span class="status-dot-small" style="background:var(--color-danger);"></span>'
-                : '<span class="status-dot-small status-healthy"></span>';
+            const dot = '<span class="status-dot-small" style="background:' + _dotColor(j) + ';"></span>';
             // 调度体真实耗时 (now - scheduled_run_time, 含排队) 正常 ms~分钟级;
             // >1h 只可能是轴2 修复前 recorder 的 epoch 垃圾 (1.79e12ms), 显示 '—'
             const dur = j.last_duration_ms != null && j.last_duration_ms <= 3600000
@@ -2611,7 +2628,7 @@ async function loadJobsHealth() {
             html += '<div class="pr-card">';
             html += '<div class="pr-row">';
             html += dot;
-            html += '<strong>' + esc(j.job_id) + '</strong>';
+            html += '<strong>' + esc(j.job_id) + '</strong>' + _healthTag(j);
             html += '<span style="margin-left:auto;font-size:11px;color:var(--text-muted);">' + esc((j.last_run_at || '').replace('T', ' ').slice(0, 19)) + '</span>';
             html += '</div>';
             html += '<div style="font-size:11px;margin-top:4px;color:var(--text-secondary);">';
@@ -3297,11 +3314,12 @@ async function loadEvalRuns() {
                 + '<td>' + pct + '</td>'
                 + '<td>' + tier + '</td>'
                 + '<td>' + esc(r.confidence || '—') + (r.errors ? ' <span class="badge badge-warn">' + r.errors + ' 题失败</span>' : '') + '</td>'
+                + '<td><span class="text-muted">' + esc(r.bank_version || '—') + '</span></td>'
                 + '<td>' + (r.created_at || '').replace('T', ' ').slice(0, 19) + '</td>'
                 + '</tr>';
         }).join('');
         container.innerHTML = '<table class="table"><thead><tr>'
-            + '<th>#</th><th>模型</th><th>总分</th><th>定级建议</th><th>置信</th><th>时间</th>'
+            + '<th>#</th><th>模型</th><th>总分</th><th>定级建议</th><th>置信</th><th>题库</th><th>时间</th>'
             + '</tr></thead><tbody>' + rows + '</tbody></table>';
     } catch (e) { console.warn('loadEvalRuns failed:', e); }
 }

@@ -38,7 +38,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.engine import async_session_factory
 from db.models import (
-    ModelChangeSuggestion, ModelEvalRun, ModelGroup, ModelGroupMember, ModelRegistry, UsageLog,
+    ModelChangeSuggestion, ModelEvalRun, ModelGroup, ModelGroupMember, ModelRegistry,
+    RequestTranscript, UsageLog,
 )
 from evaluation.scoring import TIER_ORDER  # 能力档序单一事实源 (P2 入组校验共用)
 
@@ -108,6 +109,11 @@ class UsageStats:
     def avg_output_tokens(self) -> Optional[int]:
         return int(sum(self.output_tokens) / len(self.output_tokens)) if self.output_tokens else None
 
+    def long_ctx_share(self, threshold: int = 128000) -> float:
+        """input ≥ threshold 的请求占比 — 真实"深上下文托付"证据 (V6.23k)."""
+        return (sum(1 for t in self.input_tokens if t >= threshold) / len(self.input_tokens)
+                if self.input_tokens else 0.0)
+
 
 async def collect_usage(session: AsyncSession, window_days: int = WINDOW_DAYS) -> dict[str, UsageStats]:
     """窗口内 usage_logs → 按 model 聚合 (SQL 只取行, Python 聚合, 行数可控)."""
@@ -141,6 +147,64 @@ async def collect_usage(session: AsyncSession, window_days: int = WINDOW_DAYS) -
     return stats
 
 
+# ---------------- transcript 行为信号 (V6.23k, P3 第 1 步产物) ----------------
+
+@dataclass
+class TranscriptSignals:
+    """单模型 agent 行为信号 — 从 message_skeleton 汇总 token 数, 不解析被截断 body."""
+    samples: int = 0                 # transcript 行数
+    depth: list[int] = field(default_factory=list)   # 每请求携带的用户轮数
+    tool_rounds: int = 0             # 含工具调用的请求数
+    tool_fail: int = 0               # 工具回合且 status>=400
+
+    @property
+    def depth_median(self) -> Optional[int]:
+        return int(median(self.depth)) if self.depth else None
+
+    @property
+    def tool_fail_rate(self) -> Optional[float]:
+        return self.tool_fail / self.tool_rounds if self.tool_rounds else None
+
+
+async def collect_transcript_signals(session: AsyncSession,
+                                     window_days: int = WINDOW_DAYS) -> dict[str, TranscriptSignals]:
+    """transcripts (72h 保留, window 内) → 按 skeleton `m~<解析后模型>` 聚合.
+
+    V6.23k: 骨架全状态写 + 首 token 汇总 `s~u=<轮数>,tc=<调用>,tr=<结果>` —
+    深度/工具信号直接数 token, 不受 request_body 50000 截断影响 (生产实测
+    直接解析 body 96% 失败)。组路由时 transcript.model 列是 tier:xxx, 必须
+    用 m~ 里的解析后模型聚合; 无 m~ 的旧行 (V6.23k 前) 按 a~tc token 兜底记
+    工具回合, 丢组名行。
+    """
+    import re
+    cutoff = datetime.now() - timedelta(days=window_days)
+    rows = list((await session.execute(
+        select(RequestTranscript.model, RequestTranscript.message_skeleton,
+               RequestTranscript.status_code)
+        .where(RequestTranscript.created_at >= cutoff)
+    )).all())
+    out: dict[str, TranscriptSignals] = {}
+    for _model_col, skeleton, status in rows:
+        sk = skeleton or ""
+        m = re.search(r"(?:^|\|)m~([^|]+)", sk)
+        key = m.group(1) if m else _model_col
+        if not key or key.startswith(("tier:", "scene:")):
+            continue  # 无 m~ 的旧组名行无法归模型, 丢
+        agg = out.setdefault(key, TranscriptSignals())
+        agg.samples += 1
+        summ = re.search(r"(?:^|\|)s~u=(\d+),tc=(\d+),tr=(\d+)", sk)
+        if summ:
+            agg.depth.append(int(summ.group(1)))
+            has_tool = int(summ.group(2)) > 0 or int(summ.group(3)) > 0
+        else:
+            has_tool = "a~tc" in sk  # 旧行 (只有失败请求有骨架) 兜底
+        if has_tool:
+            agg.tool_rounds += 1
+            if status is not None and status >= 400:
+                agg.tool_fail += 1
+    return out
+
+
 # ---------------- 规则 (纯函数, 可单测) ----------------
 
 @dataclass
@@ -166,7 +230,8 @@ class MembershipCtx:
 def apply_rules(stats: dict[str, UsageStats], ctx: MembershipCtx,
                 window_days: int = WINDOW_DAYS,
                 alive_models: Optional[set[str]] = None,
-                notes_out: Optional[list[str]] = None) -> list[RuleHit]:
+                notes_out: Optional[list[str]] = None,
+                signals: Optional[dict[str, TranscriptSignals]] = None) -> list[RuleHit]:
     """规则判定.
 
     Args:
@@ -175,6 +240,8 @@ def apply_rules(stats: dict[str, UsageStats], ctx: MembershipCtx,
                       (零用量的模型不会出现在 stats 里, 必须单独判定)
         notes_out: 传入列表时, 把"判定为供给侧问题故跳过降档"等说明追加进去
                    (CLI/日志可见, 避免"为什么没建议"变成黑盒)
+        signals: V6.23k transcript 行为信号 {model: TranscriptSignals} —
+                 升档时作为"真实长程托付"佐证写入 reason/based_on。
     """
     hits: list[RuleHit] = []
     alive = alive_models if alive_models is not None else set(stats)
@@ -215,14 +282,32 @@ def apply_rules(stats: dict[str, UsageStats], ctx: MembershipCtx,
         if (tier and eval_t and eval_t != tier
                 and TIER_ORDER.index(eval_t) < TIER_ORDER.index(tier)
                 and s.total >= MIN_N_PROMOTE and s.success_rate >= PROMOTE_SUCCESS_MIN):
+            # V6.23k: transcript 行为信号做升档佐证 — "真实长程托付" 证据
+            # (深上下文占比/agent 轮数/工具失败率), 只在有样本时附.
+            sig = (signals or {}).get(model)
+            sig_based: dict = {}
+            sig_text = ""
+            if sig and sig.depth_median is not None:
+                sig_based = {
+                    "long_ctx_share": round(s.long_ctx_share(), 3),
+                    "depth_median": sig.depth_median,
+                    "tool_fail_rate": (round(sig.tool_fail_rate, 3)
+                                       if sig.tool_fail_rate is not None else None),
+                    "transcript_samples": sig.samples,
+                }
+                sig_text = (f"; 行为信号 (transcript n={sig.samples}): 深上下文占比 "
+                            f"{s.long_ctx_share():.0%}、agent 轮数中位 {sig.depth_median}"
+                            + (f"、工具失败率 {sig.tool_fail_rate:.0%}"
+                               if sig.tool_fail_rate is not None else ""))
             hits.append(RuleHit(
                 model=model, change_type="tier_change",
                 suggested_value=eval_t, current_value=tier,
                 reason=(f"{window_days}d 成功率 {s.success_rate:.1%} (n={s.total}) 稳定扛流量, "
-                        f"且 P1 评测定级 {eval_t} 高于当前 {tier} → 升到评测定级"),
+                        f"且 P1 评测定级 {eval_t} 高于当前 {tier} → 升到评测定级"
+                        + sig_text),
                 confidence=0.7, based_on={"source": SOURCE_TAG, "window_days": window_days,
                                           "total": s.total, "success_rate": round(s.success_rate, 3),
-                                          "eval_tier": eval_t}))
+                                          "eval_tier": eval_t, **sig_based}))
 
         # 规则 3: 加入组 (fallback 实际在扛流量的组)
         for gid, cnt in s.group_count.items():
@@ -315,11 +400,13 @@ async def generate_suggestions(apply: bool = False,
     """主入口: 采集画像 → 规则 → (可写) 落库. 返回命中的建议 (写库前后都一样)."""
     async with async_session_factory() as session:
         stats = await collect_usage(session, window_days=window_days)
+        # V6.23k: transcript 行为信号 (72h 保留, 升档佐证)
+        signals = await collect_transcript_signals(session, window_days=window_days)
         # 规则 4 单独要 30 天存活集合 (零用量模型不在 stats 里)
         alive = set(await collect_usage(session, window_days=DEAD_DAYS))
         ctx = await _build_ctx(session)
         hits = apply_rules(stats, ctx, window_days=window_days, alive_models=alive,
-                           notes_out=notes_out)
+                           notes_out=notes_out, signals=signals)
         if apply and hits:
             await write_suggestions(session, hits)
         return hits
