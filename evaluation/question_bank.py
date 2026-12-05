@@ -33,7 +33,10 @@ from typing import Any, Optional
 #   新增 9 题: r7 七步链式算术 / r8 九位大数乘法 / r9 真假话约束推理 (枚举验证
 #   唯一解) / r10 组合计数 / l4 2000 段 4 针干扰 / l5 跨针求和 / i5 五重约束 /
 #   m5 4×4 计数 / m6 网格序列读取。所有答案已用 Python 验证。
-BANK_VERSION = "2026-12-05.2"
+# 2026-12-05.3 (V6.23h.1): 首轮实测修正 — i5_multi_constraint 误加 must_match
+#   '缓存' 致 4 模型恒得 0.86 (题问"缓存的优点", 优点描述不含"缓存"二字很正常)。
+#   移除该条 + 其余约束生效。BANK_VERSION bump 让新旧分数不可比。
+BANK_VERSION = "2026-12-05.3"
 
 
 @dataclass(frozen=True)
@@ -374,14 +377,16 @@ _INSTRUCTION = [
                 "5. 不要输出标题、结尾或其他任何内容"),
         grader={"type": "constraints", "min_lines": 3, "max_lines": 3,
                 "must_match": [r"(?m)^\s*1\.\s", r"(?m)^\s*2\.\s",
-                               r"(?m)^\s*3\.\s", r"缓存"],
+                               r"(?m)^\s*3\.\s"],
                 "must_not_match": [r"[A-Za-z]"]},
         max_tokens=512,
         notes=("V6.23h: 5 重约束组合 (行数+编号前缀+字数+禁英文+无冗余)。"
                "⚠️ constraints grader 用 re.search 全文, 行首锚点 ^ 必须加 (?m) "
                "多行模式 — 否则只匹配第一行, 第 2/3 行编号检测永远失败 "
                "(已用 Python 验证: r'^\\s*2\\.\\s' 对正确样本也 False)。"
-               "多约束叠加小模型易漏其中一项。"),
+               "⚠️ 2026-12-05 首轮实测 4 模型同为 0.86: 误加的 must_match '缓存' "
+               "不合理 — 题问\"列出缓存的优点\", 优点描述本身不含'缓存'二字很正常。"
+               "已移除该条 (否则任何合规答案都永远 0.86)。"),
     ),
 ]
 
