@@ -63,7 +63,11 @@ class EvalResult:
     def summary(self) -> dict:
         dims = dimension_scores(self.results)
         total = total_score(dims, covered_dims=dims.keys())
-        sugg = suggest_tier(total, dims, model_modality=self.model_modality)
+        # V6.23g: error_rate = errored 题 / 总题数 (供给侧故障比例, 供定级降档)
+        n = len(self.results)
+        error_rate = (self.errors / n) if n else None
+        sugg = suggest_tier(total, dims, model_modality=self.model_modality,
+                            error_rate=error_rate)
         return {
             "model": self.model,
             "bank_version": self.bank_version,
@@ -74,6 +78,7 @@ class EvalResult:
             "confidence": sugg.confidence,
             "notes": sugg.notes,
             "errors": self.errors,
+            "error_rate": error_rate,
             "channel_name": self.channel_name,
             "upstream_model": self.upstream_model,
             "channel_error": self.channel_error,

@@ -71,11 +71,19 @@ def total_score(dim_scores: dict[str, float],
 
 
 # 定级阈值 (起始值, 待 P3 数据回流微调)
+# V6.23g (2026-12-05): T0 0.85→0.92 — 实证 qwen3-8b (8B 小模型) 在旧阈值下拿
+# 0.9228 得 T0 (题库加难度梯度后仍如此), 与"旗舰 T0"语义不符。0.92 让满分/
+# 近满分才进 T0, 小模型落 T1。阈值是粗筛起点, A 方案难度校准后可能再调。
 TIER_THRESHOLDS: tuple[tuple[float, str], ...] = (
-    (0.85, "T0"),
+    (0.92, "T0"),
     (0.70, "T1"),
     (0.50, "T2"),
 )
+
+# V6.23g: errored 比例惩罚阈值 (errored = 调用失败/空 content/裁判全不可用,
+# 属供给侧故障非模型能力, 但错误率过高说明该轮评测证据不足)
+ERROR_RATE_DOWNGRADE = 0.10   # ≥10% errored → confidence 降一档
+ERROR_RATE_UNRELIABLE = 0.25  # ≥25% errored → 标记不可信, tier 强制降一档
 
 # 能力档序 (单一事实源: P2 入组校验与 P3 升降档规则都从这里取)
 TIER_ORDER = ["T0", "T1", "T2", "T3"]
@@ -93,12 +101,15 @@ class TierSuggestion:
 
 
 def suggest_tier(total: Optional[float], dim_scores: dict[str, float],
-                 model_modality: Optional[str] = None) -> TierSuggestion:
+                 model_modality: Optional[str] = None,
+                 error_rate: Optional[float] = None) -> TierSuggestion:
     """由总分 + 维度覆盖情况给出定级建议.
 
     confidence 规则 (证据不足就降档建议, 不硬给高置信):
     - 维度全作答 (5/5) → high; 缺 1 个 → medium; 缺 ≥2 → low
     - 多模态题被跳过 (模型是纯文本) → 已算缺 1 维
+    - V6.23g: errored 比例 ≥10% → confidence 再降一档; ≥25% → tier 强制降一档
+      (实证 qwen3-8b 4/22=18% errored 却拿 medium confidence + T0, 证据不足)
     """
     notes: list[str] = []
     if total is None:
@@ -121,6 +132,25 @@ def suggest_tier(total: Optional[float], dim_scores: dict[str, float],
     confidence = "high" if skip_count <= 0 else ("medium" if skip_count == 1 else "low")
     if confidence != "high":
         notes.append(f"证据不足 (缺 {skip_count} 维), 建议置信 {confidence} — 补测后确认")
+
+    # V6.23g: errored 比例惩罚 (供给侧故障 ≠ 能力, 但错误率高说明本轮证据不足)
+    if error_rate is not None and error_rate > 0:
+        if error_rate >= ERROR_RATE_UNRELIABLE:
+            # 强制降一档 (T0→T1 / T1→T2 / T2→T3 / T3 保持)
+            idx = TIER_ORDER.index(tier)
+            tier = TIER_ORDER[min(idx + 1, len(TIER_ORDER) - 1)]
+            confidence = "low"
+            notes.append(
+                f"错误率 {error_rate:.0%} ≥ {ERROR_RATE_UNRELIABLE:.0%} (评测不可信), "
+                f"tier 强制降一档 → {tier}, 建议重测"
+            )
+        elif error_rate >= ERROR_RATE_DOWNGRADE:
+            confidence = "low" if confidence == "medium" else (
+                "medium" if confidence == "high" else "low")
+            notes.append(
+                f"错误率 {error_rate:.0%} ≥ {ERROR_RATE_DOWNGRADE:.0%}, "
+                f"置信降档 → {confidence} (建议重测确认)"
+            )
 
     return TierSuggestion(tier, TIER_TO_GROUP[tier], confidence, notes)
 

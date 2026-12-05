@@ -279,10 +279,12 @@ def test_suggest_tier_thresholds_and_confidence():
     from evaluation.scoring import suggest_tier
     all_dims = {"reasoning": 0.9, "code": 0.9, "instruction": 0.9,
                 "long_context": 0.9, "multimodal": 0.9}
-    s = suggest_tier(0.9, all_dims)
-    assert s.tier == "T0"
-    assert s.group == "tier:flagship"
-    assert s.confidence == "high"
+    # V6.23g: T0 阈值 0.85→0.92 (实证 qwen3-8b 0.9228 曾误得 T0)
+    assert suggest_tier(0.95, all_dims).tier == "T0"
+    assert suggest_tier(0.95, all_dims).group == "tier:flagship"
+    assert suggest_tier(0.95, all_dims).confidence == "high"
+    # 0.9 < 0.92 → T1 (旧阈值下是 T0)
+    assert suggest_tier(0.9, all_dims).tier == "T1"
 
     assert suggest_tier(0.72, all_dims).tier == "T1"
     assert suggest_tier(0.55, all_dims).tier == "T2"
@@ -295,6 +297,33 @@ def test_suggest_tier_thresholds_and_confidence():
 
     s = suggest_tier(None, {})
     assert s.tier == "T3" and s.confidence == "low"
+
+
+def test_suggest_tier_error_rate_penalty():
+    """V6.23g: errored 比例惩罚 — ≥10% 降 confidence, ≥25% tier 强制降一档"""
+    from evaluation.scoring import suggest_tier
+    all_dims = {"reasoning": 0.9, "code": 0.9, "instruction": 0.9,
+                "long_context": 0.9, "multimodal": 0.9}
+
+    # 无错误: 不影响
+    s0 = suggest_tier(0.95, all_dims, error_rate=0.0)
+    assert s0.tier == "T0" and s0.confidence == "high"
+
+    # 18% errored (qwen3-8b 实证) → confidence 降档, tier 不变
+    s1 = suggest_tier(0.95, all_dims, error_rate=0.18)
+    assert s1.tier == "T0", "18% < 25% 不该强制降 tier"
+    assert s1.confidence == "medium", "18% ≥ 10% 应降 confidence"
+    assert any("错误率" in n for n in s1.notes)
+
+    # 30% errored → tier 强制降一档 (T0→T1) + confidence low
+    s2 = suggest_tier(0.95, all_dims, error_rate=0.30)
+    assert s2.tier == "T1", "≥25% errored 应强制降一档"
+    assert s2.confidence == "low"
+    assert any("不可信" in n for n in s2.notes)
+
+    # T3 不越界
+    s3 = suggest_tier(0.3, all_dims, error_rate=0.5)
+    assert s3.tier == "T3"
 
 
 # ============================================================ runner
