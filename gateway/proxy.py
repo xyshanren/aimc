@@ -1739,9 +1739,11 @@ def _schedule_transcript_log(
         # requested_model 是 tier:xxx, 无法按模型聚)。
         skeleton = _message_skeleton(
             request_body,
-            resolved_model=(channel.get("_actual_model")
-                            or requested_model
-                            or channel.get("_channel_model") or ""),
+            # V6.23k.1: _resolve_actual_model (V4.6.5 正规路径) — 组路由用
+            # channel["_registry_model"] (规范 model_id), 精确路由用
+            # requested_model。首版用 _actual_model 是 legacy 字段 (V4.6.5 起
+            # 组路由不再注入), 实测落到 m~tier:flagship 组名 (2026-12-06 00:49)。
+            resolved_model=_resolve_actual_model(channel, requested_model),
         )
         task = _spawn(_write_transcript_log(
             channel_id=channel.get("id"),
