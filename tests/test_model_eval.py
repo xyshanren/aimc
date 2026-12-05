@@ -355,31 +355,42 @@ async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, time
     content = messages[0]["content"]
     prompt = content[0]["text"] if isinstance(content, list) else content
     table = [
-        ("三个苹果", "3.5"),                      # r1
+        ("3个苹果", "3.5"),                      # r1 (题面是数字 3 非"三个")
         ("所有猫", "不能，因为会游泳的动物未必是猫。"),  # r2 (regex 不能)
         ("数列", "42"),                           # r3
         ("抛三次", "7/8"),                        # r4
         ("五个盒子", "3"),                        # r5 约束传播计数 (V6.23f)
         ("发病率", "9%"),                         # r6 贝叶斯陷阱 (V6.23f)
+        ("某仓库初始有", "1008"),                  # r7 七步链式算术 (V6.23h)
+        ("123456789 × 987654321", "121932631112635269"),  # r8 大数乘法 (V6.23h)
+        ("四个嫌疑人", "A"),                       # r9 真假话推理 (V6.23h)
+        ("没有重复数字的四位数", "24"),             # r10 组合计数 (V6.23h)
         ("is_balanced", "```python\ndef is_balanced(s):\n    stack = []\n    return not stack\n```"),  # c1
         ("每个城市的订单总金额", "```sql\nSELECT c.city, SUM(o.amount) AS total_amount FROM orders o JOIN customers c ON o.customer_id = c.id GROUP BY c.city ORDER BY total_amount DESC LIMIT 3;\n```"),  # c2
         ("这段 Python 有 bug", "```python\ndef average(nums):\n    if not nums:\n        return 0\n    return sum(nums) / len(nums)\n```"),  # c3
         ("f(1), f(2), f(3)", "1 2 3"),           # c4
         ("LRUCache", "```python\nfrom collections import OrderedDict\nclass LRUCache:\n    def __init__(self, capacity):\n        self.cap = capacity\n        self.d = OrderedDict()\n    def get(self, key):\n        if key not in self.d:\n            return -1\n        self.d.move_to_end(key)\n        return self.d[key]\n    def put(self, key, value):\n        if key in self.d:\n            self.d.move_to_end(key)\n        self.d[key] = value\n        if len(self.d) > self.cap:\n            self.d.popitem(last=False)\n```"),  # c5 (V6.23f)
         ("JSON 对象，键为", '{"name":"张三","city":"杭州","score":95}'),  # i1
-        ("不超过 20 个字", "把常用数据存起来加速访问"),  # i2
-        ("列出缓存", "- 加快访问\n- 减轻负载\n- 降低成本"),  # i3
+        ("不超过 20 个字解释", "缓存常用数据加速访问"),  # i2 (答案须含"缓存"且≤20字)
+        ("列出缓存的 3 个优点。每行", "- 加快访问\n- 减轻负载\n- 降低成本"),  # i3
         ("只输出 OK", "OK"),                      # i4
+        ("必须同时满足以下所有要求", "1. 加快访问速度\n2. 减轻服务器负载\n3. 缓存热点数据"),  # i5 五重约束 (V6.23h)
         ("项目代号是什么", "青鸾-7341"),          # l1
         ("项目预算是多少", "128\n陆知远"),        # l2
-        ("最终值", "128"),                        # l3 干扰针辨别 (V6.23f)
+        ("预算的**最终值**", "128"),               # l3 干扰针辨别 (V6.23f)
+        ("工期的**最终值**", "72"),                # l4 2000段4针 (V6.23h)
+        ("三个部门预算之和", "480"),               # l5 跨针求和 (V6.23h)
     ]
     for key, ans in table:
         if key in prompt:
             return {"content": ans, "prompt_tokens": 10, "completion_tokens": 2}, None
     if isinstance(content, list):  # 多模态题
-        # m1/m2 颜色题 vs m3/m4 网格题 (V6.23f) 按题面区分
+        # m1/m2 颜色题 vs m3/m4/m5/m6 网格题 按题面区分
         text = content[0]["text"] if content else ""
+        if "4×4" in text and "红色格子的总数" in text:
+            return {"content": "6", "prompt_tokens": 10, "completion_tokens": 2}, None
+        if "2×3" in text and "6 个颜色名" in text:
+            return {"content": "蓝,红,绿,绿,蓝,红", "prompt_tokens": 10, "completion_tokens": 2}, None
         if "红色格子的总数" in text:
             return {"content": "4", "prompt_tokens": 10, "completion_tokens": 2}, None
         if "蓝色" in text and "行列位置" in text:
