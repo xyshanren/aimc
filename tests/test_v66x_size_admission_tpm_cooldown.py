@@ -254,6 +254,60 @@ def test_classify_plain_429_unchanged():
     check("plain 429 probe_after", info.suggested_probe_after_seconds, 60)
 
 
+# ====================== V6.23j billing_priority ======================
+
+def _select_bp(names, battery, billing_priority, messages=None):
+    """构造 channels (可覆写 billing_mode) 后带 billing_priority 选渠道"""
+    engine = RouteEngine()
+    cache = _build_channels(names)
+    for ch in cache:
+        if ch["name"] in battery:
+            ch["billing_mode"] = battery[ch["name"]]
+    engine._channels_cache = cache
+    return engine.select_best_channel("deepseek-v4-pro", messages=messages,
+                                      billing_priority=billing_priority)
+
+
+def test_billing_priority_subscription_first():
+    """订阅档 (taotoken 已付) 与免费档 (sensenova 0元) 价格相同 → 选订阅"""
+    ch = _select_bp(["taotoken_coding", "sensenova_official"],
+                    {"taotoken_coding": "subscription", "sensenova_official": "free"},
+                    ["subscription", "free", "pay_per_token"])
+    check("subscription beats free", ch["name"], "taotoken_coding")
+
+
+def test_billing_priority_free_before_pay():
+    """无订阅候选 → 免费档 (0元, 潜在 429) 排在按量付费 (3元) 之前 (用户拍板)"""
+    ch = _select_bp(["sensenova_official", "deepseek_official"],
+                    {"sensenova_official": "free"},
+                    ["subscription", "free", "pay_per_token"])
+    check("free beats pay_per_token", ch["name"], "sensenova_official")
+
+
+def test_billing_priority_pay_as_last_resort():
+    """只有按量付费候选 → 不得饿死, 照常选最便宜"""
+    ch = _select_bp(["deepseek_official"],
+                    {"deepseek_official": "pay_per_token"},
+                    ["subscription", "free", "pay_per_token"])
+    check("pay_per_token fallback", ch["name"], "deepseek_official")
+
+
+def test_billing_priority_none_keeps_original():
+    """不传 billing_priority (生产路由) → 原 cheapest 语义, 零影响"""
+    ch = _select_bp(["sensenova_official", "deepseek_official"],
+                    {"sensenova_official": "free"},
+                    None)
+    check("None keeps cheapest", ch["name"], "sensenova_official")
+
+
+def test_billing_priority_unknown_tier_not_starve():
+    """billing_mode 都是未列值 (未知计费档) → 保持原候选, 不饿死"""
+    ch = _select_bp(["sensenova_official", "deepseek_official"],
+                    {"sensenova_official": "weird", "deepseek_official": "weird"},
+                    ["subscription", "free", "pay_per_token"])
+    check("unknown tier keeps candidates", ch["name"], "sensenova_official")
+
+
 def test_cooldown_backoff_sequence_429001():
     """429001 连续失败: 冷却 300→600→1200 (指数退避, 首败即基准)"""
     from gateway.cooldown import CooldownManager

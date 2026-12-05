@@ -33,8 +33,18 @@ from db.models import Channel
 # 特殊 case: channel.name → (provider_type, billing_mode)
 # 大部分 channel 用 default 'official' / 'pay_per_token' 即可 (server_default 已填)
 # 只有硅基流动是 aggregator
+# V6.23j (2026-12-05): 计费档位与实情对齐 — 评测渠道优先级 (订阅>免费>按量) 依
+# billing_mode 收敛, 数据不准会选错档。免费公测池 0 元共享吞吐 = free;
+# taotoken (按次订阅) / minimax (M Plan) / glm (coding plan 积分) = subscription。
+# ⚠️ 改这里前先核对 prod channels.billing_mode, 两者必须一致 (11-xx 曾全默
+# pay_per_token, 12-05 已按本映射修正生产)。
 SPECIAL_CHANNELS = {
     "siliconflow_aggregator": ("aggregator", "pay_per_token"),
+    "modelscope_inference": ("official", "free"),
+    "sensenova_official": ("official", "free"),
+    "taotoken_coding": ("official", "subscription"),
+    "minimax_compat": ("official", "subscription"),
+    "glm_bigmodel": ("official", "subscription"),
 }
 
 

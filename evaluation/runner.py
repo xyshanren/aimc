@@ -224,7 +224,10 @@ async def _default_judge(question: Question, answer: str, rubric: str):
     from gateway.router import route_engine
     await route_engine._auto_refresh_if_stale()
     judge_model = settings.eval_judge_model
-    judge_ch = route_engine.select_channel(judge_model)
+    judge_ch = route_engine.select_channel(
+        judge_model,
+        billing_priority=getattr(settings, "eval_billing_priority", None),
+    )
     if judge_ch is None:
         return None  # 渠道不可用 → 裁判不可用 (不记 0)
     base_url = (judge_ch.get("api_base") or judge_ch.get("base_url") or "").strip()
@@ -295,7 +298,9 @@ async def run_evaluation(
     ch = route_engine.select_channel(
         model,
         messages=probe_messages,
-        prefer_nonfree=getattr(settings, "eval_prefer_nonfree", True),
+        # V6.23j: 渠道三档优先级 订阅(已付)>免费>按量 — 成本已付的订阅渠道优先,
+        # 免费共享池次之, 按量付费最后 (用户拍板 2026-12-05)。
+        billing_priority=getattr(settings, "eval_billing_priority", None),
     )
     results: list[QuestionResult] = []
     if ch is None:

@@ -565,7 +565,7 @@ def test_eval_run_start_202_and_409(db_session, monkeypatch):
 # ============================================================ V6.23 评测渠道优化
 
 class _RecordingRouter:
-    """记录 select_channel 收到的 prefer_nonfree 参数."""
+    """记录 select_channel 收到的 billing_priority 参数."""
 
     def __init__(self, modality="multimodal"):
         import types as _t
@@ -576,7 +576,7 @@ class _RecordingRouter:
         return False
 
     def select_channel(self, model, messages=None, *a, **k):
-        self.calls.append({"model": model, "prefer_nonfree": k.get("prefer_nonfree")})
+        self.calls.append({"model": model, "billing_priority": k.get("billing_priority")})
         return {
             "name": "deepseek_official",
             "base_url": "https://api.deepseek.com/v1",
@@ -585,21 +585,25 @@ class _RecordingRouter:
         }
 
 
-def test_run_evaluation_passes_prefer_nonfree(monkeypatch):
-    """V6.23: run_evaluation 渠道选择应传 prefer_nonfree=True (评测低频, 稳定优先)."""
+def test_run_evaluation_passes_billing_priority(monkeypatch):
+    """V6.23j: run_evaluation 渠道选择应传 billing_priority=(订阅>免费>按量)."""
     import evaluation.runner as runner
     import gateway.router as router_mod
+    from config import settings
 
     fake = _RecordingRouter()
     monkeypatch.setattr(router_mod, "route_engine", fake)
     monkeypatch.setattr(runner, "_validate_target", lambda url: True)
     monkeypatch.setattr(runner, "_call_upstream", _fake_upstream)
+    monkeypatch.setattr(settings, "eval_billing_priority",
+                        ["subscription", "free", "pay_per_token"], raising=False)
 
     asyncio.run(runner.run_evaluation("deepseek-flash", judge=_fake_judge))
 
     assert fake.calls, "select_channel 应被调用"
-    assert all(c["prefer_nonfree"] is True for c in fake.calls), \
-        "评测渠道选择应传 prefer_nonfree=True"
+    expected = ["subscription", "free", "pay_per_token"]
+    assert all(c["billing_priority"] == expected for c in fake.calls), \
+        f"评测渠道选择应传 billing_priority={expected}, 实际 {fake.calls}"
 
 
 def test_run_evaluation_429_retry(monkeypatch):

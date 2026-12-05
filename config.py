@@ -111,15 +111,16 @@ class Settings(BaseSettings):
     eval_judge_model: str = "tier:strong"   # env: AIMC_EVAL_JUDGE_MODEL
     # eval_concurrency: 单次评测并发跑题数 (防打爆上游, 评测本来就是突发流量)
     eval_concurrency: int = 2               # env: AIMC_EVAL_CONCURRENCY
-    # eval_prefer_nonfree: 评测渠道避开免费共享池 (免费公测池限流频发, 生产
-    # 2026-12-04 实证: deepseek-flash 评测选 modelscope 免费池 → 单题 429)。
-    # 语义: 排除 eval_exclude_channels 名单里的免费公测池渠道, 保留订阅制
-    # (taotoken/glm_bigmodel 0 元但稳定) 与按量付费渠道。评测 16 题成本极低,
-    # 稳定性 >> 便宜。名单渠道全冷却时回落全部候选, 不饿死。
-    eval_prefer_nonfree: bool = True        # env: AIMC_EVAL_PREFER_NONFREE
-    # eval_exclude_channels: 评测避开的免费共享池渠道名单 (渠道 name)。
-    # 默认 modelscope/sensenova 免费公测池 — 0 元共享吞吐, 429 频发。
-    eval_exclude_channels: list[str] = ["modelscope_inference", "sensenova_official"]
+    # eval_billing_priority (V6.23j 2026-12-05, 用户拍板): 评测渠道三档优先级 —
+    # subscription(订阅制, 成本已付) > free(免费) > pay_per_token(按量, 烧钱)。
+    # 在**可用性过滤之后**按 billing_mode 收敛: 某档有健康候选就只在该档内按原
+    # score 排序选, 整档不可用自然落到下一档。取代旧 prefer_nonfree 的"名单排除
+    # 免费池" (用户原话: 订阅成本已付优先、其次免费、最次按量)。env 用 JSON 数组:
+    # AIMC_EVAL_BILLING_PRIORITY='["subscription","free"]'
+    eval_billing_priority: list[str] = ["subscription", "free", "pay_per_token"]
+    # eval_exclude_channels: 评测的绝对排除名单 (渠道 name) — 即使 billing 档位
+    # 命中也不选 (escape hatch, e.g. 已知 429 风暴池)。默认空 = 按档位全放行。
+    eval_exclude_channels: list[str] = []
     # eval_retry_429: 单题 429 重试次数 (退避重试, 免费池限流通常是瞬时)
     eval_retry_429: int = 2                 # env: AIMC_EVAL_RETRY_429
     # V6.23e: 裁判 max_tokens (思考型裁判先思考再输出 JSON, 256 必截断在 reason

@@ -848,7 +848,8 @@ class RouteEngine:
 
     def select_best_channel(self, model: str, messages: Optional[list] = None,
                             exclude_pairs: Optional[set] = None,
-                            prefer_nonfree: bool = False) -> Optional[dict]:
+                            prefer_nonfree: bool = False,
+                            billing_priority: Optional[list] = None) -> Optional[dict]:
         """核心决策：为指定模型选择最优渠道
 
         Args:
@@ -866,6 +867,12 @@ class RouteEngine:
                     deepseek-flash 评测选 modelscope → 单题 429); 订阅制渠道
                     (taotoken/glm_bigmodel) 价行 0 元但稳定, 保留。默认 False
                     不改变生产路由。
+            billing_priority: V6.23j (2026-12-05) — 评测渠道三档优先级:
+                    ["subscription", "free", "pay_per_token"] (订阅已付 > 免费 >
+                    按量烧钱)。在冷却/配额/体量准入等**可用性过滤之后**收敛:
+                    只保留最高档里仍有健康候选的渠道, 档内按原 score 排序;
+                    整档不可用 → 自然落到下一档, 不饿死。None = 不收敛
+                    (生产路由原语义, 零影响)。取代 prefer_nonfree 的名单排除语义。
 
         Returns:
             最优渠道字典，或 None（无可用渠道）
@@ -1097,6 +1104,23 @@ class RouteEngine:
                             f"[V6.10 大请求 taotoken 优先] est_input_tokens={_est_in} "
                             f"候选收敛到 taotoken_coding ({len(candidates)} 个健康账号)"
                         )
+
+        # 3.6 V6.23j (2026-12-05): billing_priority — 评测渠道三档: 订阅(已付) >
+        # 免费(0元) > 按量(烧钱)。放在冷却/配额/体量准入等**可用性过滤之后** —
+        # 只收敛"活着的"候选: 保留最高档里仍有健康候选的渠道, 档内用原有
+        # score 排序; 整档被过滤 → 自然落到下一档, 全部不匹配 (未知 billing 值)
+        # → 保持原候选不饿死。None = 生产路由原语义, 零影响。
+        if billing_priority:
+            for _tier in billing_priority:
+                _tiered = [(ch, p) for ch, p in candidates
+                           if ch.get("billing_mode", "pay_per_token") == _tier]
+                if _tiered:
+                    candidates = _tiered
+                    logger.info(
+                        f"[V6.23j billing_priority] {model} 收敛到计费档"
+                        f" {_tier!r} ({len(candidates)} 个健康候选)"
+                    )
+                    break
 
         # 阶段3 (2026-08-14): score-based 多维排序
         # 替代原 round-robin + 多 key 排序, 改为单 score (DESC 排序)
@@ -1658,7 +1682,8 @@ class RouteEngine:
     def select_channel(self, model: str, prefs: Optional[dict] = None,
                       messages: Optional[list] = None,
                       exclude_pairs: Optional[set] = None,
-                      prefer_nonfree: bool = False) -> Optional[dict]:
+                      prefer_nonfree: bool = False,
+                      billing_priority: Optional[list] = None) -> Optional[dict]:
         """Phase 2.4 入口: 按 model 字符串分发
 
         - "tier:xxx" / "scene:xxx" → _select_by_group (组路由 + fallback chain)
@@ -1674,6 +1699,8 @@ class RouteEngine:
             exclude_pairs: V6.18 (2026-10-22) — 本次请求已试过并失败的
               (account_id, model) 组合集合。组路由 failover 时透传给每个
               member 的 select_best_channel, 保证换候选而不是重撞同一条路。
+            billing_priority: V6.23j — 评测渠道档位优先级 (订阅>免费>按量),
+              组路由时透传给每个 member 的 select_best_channel。
 
         返回的 channel 字典会带额外字段 (组路由时注入):
         - _actual_model: 实际命中的精确 model_id
@@ -1690,11 +1717,13 @@ class RouteEngine:
             group_model = model.split("/")[0]  # "tier:vision/glm-4.5v" -> "tier:vision"
         if group_model.startswith("tier:") or group_model.startswith("scene:"):
             return self._select_by_group(group_model, prefs=prefs, messages=messages,
-                                         exclude_pairs=exclude_pairs)
+                                         exclude_pairs=exclude_pairs,
+                                         billing_priority=billing_priority)
         # 精确模型路由 Phase 2.6 不实现偏好 (跟 design §4.5 一致)
         return self.select_best_channel(model, messages=messages,
                                         exclude_pairs=exclude_pairs,
-                                        prefer_nonfree=prefer_nonfree)
+                                        prefer_nonfree=prefer_nonfree,
+                                        billing_priority=billing_priority)
 
     def _maybe_rotate_taotoken_buckets(
         self, candidates: list, messages: Optional[list],
@@ -1768,6 +1797,7 @@ class RouteEngine:
         self, group_id: str, prefs: Optional[dict] = None,
         messages: Optional[list] = None,
         exclude_pairs: Optional[set] = None,
+        billing_priority: Optional[list] = None,
     ) -> Optional[dict]:
         """模型组路由: 在 group 内选最优 (model, channel) 三元组
 
@@ -1779,6 +1809,9 @@ class RouteEngine:
         5. 跨 member 按 input_price ASC 选最便宜
         6. 失败 → fallback_group 递归
         7. 全部不可用 → 返回 None (调用方 503)
+
+        billing_priority: V6.23j — 评测渠道档位优先级, 透传给每个 member 的
+        select_best_channel (e.g. 裁判走 tier:strong 组路由时也要订阅优先)。
 
         路由策略 (Phase 2 只实现 cheapest + priority):
         - cheapest: input_price ASC (subscription/free 视为 0 元, 永远优先)
@@ -1862,7 +1895,8 @@ class RouteEngine:
 
                 # 跑精确模型路由 (复用 select_best_channel)
                 best = self.select_best_channel(model_id, messages=messages,
-                                                exclude_pairs=exclude_pairs)
+                                                exclude_pairs=exclude_pairs,
+                                                billing_priority=billing_priority)
                 if not best:
                     logger.debug(f"  [{current}] {model_id} 无可用渠道, 跳过")
                     skipped += 1
