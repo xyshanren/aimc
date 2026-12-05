@@ -383,7 +383,7 @@ def test_router_channel_dict_carries_flag():
 
 
 # ============================================================
-# message_skeleton (非 200 transcript 取证)
+# message_skeleton (transcript 取证 + V6.23k 用量信号源)
 # ============================================================
 
 def test_message_skeleton_basic():
@@ -396,11 +396,35 @@ def test_message_skeleton_basic():
             {"type": "image_url", "image_url": {"url": "data:..."}}]},
     ]}).encode()
     sk = _message_skeleton(body)
-    assert sk.startswith("tools=1|")
+    # V6.23k: 首 token 汇总计数 (u=user 轮数, tc=工具调用数, tr=工具结果数)
+    assert sk.startswith("s~u=2,tc=2,tr=1|")
+    assert "tools=1|" in sk
     assert "user~str" in sk
     assert "a~tc[tc1,tc2]" in sk
     assert "t~tc1~str" in sk
     assert "user~list[text,image_url]" in sk
+
+
+def test_message_skeleton_resolved_model():
+    """V6.23k: resolved_model 追加 m~ token (组路由时 model 列是 tier:xxx)"""
+    body = json.dumps({"messages": [
+        {"role": "user", "content": "hi"}]}).encode()
+    sk = _message_skeleton(body, resolved_model="minimax-m4")
+    assert sk.startswith("s~u=1,tc=0,tr=0|m~minimax-m4|")
+    # 不带 resolved_model → 无 m~ token
+    sk2 = _message_skeleton(body)
+    assert "m~" not in sk2
+
+
+def test_message_skeleton_summary_survives_truncation():
+    """汇总计数在骨架被截断时仍完整 (深度/工具信号不受 body 截断影响)"""
+    body = json.dumps({"messages": [
+        {"role": "user", "content": "x" * 100},
+        {"role": "assistant", "content": "y" * 100},
+        {"role": "user", "content": "z" * 100}] * 200}).encode()
+    sk = _message_skeleton(body, limit=300)
+    assert sk.startswith("s~u=400,tc=0,tr=0|"), f"截断后汇总仍在: {sk[:80]}"
+    assert len(sk) <= 300
 
 
 def test_message_skeleton_truncated_body_returns_empty():

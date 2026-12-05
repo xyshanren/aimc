@@ -7,11 +7,12 @@
 - 本脚本先验证: usage_logs (永久) + request_transcripts (72h 保留) 能否稳定
   算出 4 个行为信号, 且信号真的把旗舰与小模型拉开。全只读, 不写库。
 
-信号定义 (全部按 usage_logs.model 聚合):
-1. 多轮深度    transcripts.request_body.messages 里 role=user 消息数 (对话轮数)
-               的均值/中位数/最大 — agent 会话纵深证据
-2. 工具失败率  请求含 assistant tool_calls (或 message_skeleton 的 'a~tc') 且
-               status_code != 200 → 工具回合失败数 / 工具回合总数
+信号定义 (usage_logs 按 model 聚合; transcripts 按 skeleton 的 m~ 解析后模型聚合):
+1. 多轮深度    transcripts.message_skeleton 首 token 汇总 s~u=<轮数> (V6.23k,
+               body 50000 截断不影响 — 骨架从原始 body 生成且汇总在最前);
+               旧行 (skeleton 只写给失败请求) 用 body JSON 兜底 (大概率截断失败)
+2. 工具失败率  skeleton 汇总 tc/tr 或 a~tc token 判工具回合;
+               工具回合且 status_code >= 400 → 工具失败 / 工具回合总数
 3. 长上下文占比  usage_logs.input_tokens ≥ 32k / ≥ 128k 请求占比 + p95/max
 4. 换道率       usage_logs.failed_channels NOT NULL (成功前换过道/failover) 占比
                + error_type 非空占比 (上游直错, 网关没兜住)
@@ -108,25 +109,39 @@ def main() -> int:
             s.inputs.append(row["input_tokens"])
 
     # ---------------- 2. request_transcripts (72h 保留): 多轮深度 / 工具失败率 ----------------
+    # V6.23k: 优先信 skeleton 首 token 汇总 (s~u=<轮数>,tc=<调用数>,tr=<结果数>
+    # + m~<解析后模型>) — 全状态写且不被 body 截断影响。旧行 (只写给失败请求)
+    # 无汇总 → 数 user~/a~tc token + body JSON 兜底。
+    import re as _re
     cur = conn.execute(
         "SELECT model, request_body, message_skeleton, status_code "
         "FROM request_transcripts WHERE model IS NOT NULL")
     for row in cur:
-        s = get(row["model"])
+        skeleton = row["message_skeleton"] or ""
+        _m = _re.search(r"(?:^|\|)m~([^|]+)", skeleton)
+        s = get(_m.group(1) if _m else row["model"])
         s.tr += 1
         turns = None
-        has_tool = "a~tc" in (row["message_skeleton"] or "")
-        body = row["request_body"] or ""
-        if body:
-            try:
-                msgs = json.loads(body).get("messages") or []
-                turns = sum(1 for m in msgs if isinstance(m, dict) and m.get("role") == "user")
-                if not has_tool:
-                    has_tool = any(
-                        isinstance(m, dict) and m.get("role") == "assistant"
-                        and m.get("tool_calls") for m in msgs)
-            except json.JSONDecodeError:
-                s.tr_parse_fail += 1
+        has_tool = False
+        _sum = _re.search(r"(?:^|\|)s~u=(\d+),tc=(\d+),tr=(\d+)", skeleton)
+        if _sum:
+            turns = int(_sum.group(1))
+            has_tool = int(_sum.group(2)) > 0 or int(_sum.group(3)) > 0
+        else:
+            # 旧行 (skeleton 只写给失败请求): token 兜底 + body JSON 兜底
+            has_tool = "a~tc" in skeleton
+            body = row["request_body"] or ""
+            if body:
+                try:
+                    msgs = json.loads(body).get("messages") or []
+                    turns = sum(1 for m in msgs
+                                if isinstance(m, dict) and m.get("role") == "user")
+                    if not has_tool:
+                        has_tool = any(
+                            isinstance(m, dict) and m.get("role") == "assistant"
+                            and m.get("tool_calls") for m in msgs)
+                except json.JSONDecodeError:
+                    s.tr_parse_fail += 1
         if turns is not None:
             s.user_turns.append(turns)
         if has_tool:
@@ -137,7 +152,7 @@ def main() -> int:
     conn.close()
 
     # ---------------- 输出 ----------------
-    ordered = [s for s in sig.values() if s.req > 0]
+    ordered = [s for s in sig.values() if s.req > 0 or s.tr > 0]
     ordered.sort(key=lambda s: -s.req)
     enough = [s for s in ordered if s.req >= args.min_n]
     sparse = [s for s in ordered if s.req < args.min_n]

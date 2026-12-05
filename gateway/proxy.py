@@ -386,13 +386,19 @@ def _sanitize_tool_history(body: bytes) -> bytes:
     return json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
 
 
-def _message_skeleton(body: bytes, limit: int = 2000) -> str:
-    """V6.x (2026-10-23): 请求消息骨架 (非 200 transcript 取证用)
+def _message_skeleton(body: bytes, limit: int = 2000, resolved_model: str = "") -> str:
+    """V6.x (2026-10-23): 请求消息骨架 (transcript 取证 + V6.23k 用量信号源)
 
     request_body 按 transcript_log_max_body (50000) 截断, 图片重的请求在
     base64 处截断后消息结构不可见 (2026-10-23 取证 minimax 2013 实证)。
     骨架只记 role / tool_call_id / content 形态, ~百字节, 解析原始 body
     (截断前) 生成, 保住配对类 400 的取证能力。
+
+    V6.23k (2026-12-05): 全状态写 + 首 token 汇总计数 — 前缀
+    `s~u=<user轮数>,tc=<工具调用数>,tr=<工具结果数>[|m~<解析后模型>]`,
+    截断 (limit) 只吃掉尾部消息细节, 汇总计数恒在。P3 用量信号 (多轮深度 /
+    工具失败率) 直接数 token, 不用解析被截断的 body (生产 2026-12-05 实测
+    96% 的 body 50000 截断导致 JSON 解析失败, 深度信号不可得)。
     """
     try:
         body_dict = json.loads(body)
@@ -402,6 +408,9 @@ def _message_skeleton(body: bytes, limit: int = 2000) -> str:
     tools = body_dict.get("tools")
     if tools is not None:
         parts.append(f"tools={len(tools) if isinstance(tools, list) else tools}")
+    user_turns = 0
+    tool_calls = 0
+    tool_results = 0
     for m in body_dict.get("messages") or []:
         if not isinstance(m, dict):
             parts.append("?")
@@ -419,16 +428,22 @@ def _message_skeleton(body: bytes, limit: int = 2000) -> str:
             kind = "none"
         else:
             kind = type(ct).__name__
+        if role == "user":
+            user_turns += 1
         if role == "assistant" and m.get("tool_calls"):
-            ids = ",".join(
-                str(tc.get("id")) for tc in m["tool_calls"] if isinstance(tc, dict)
-            )
+            calls = [tc for tc in m["tool_calls"] if isinstance(tc, dict)]
+            tool_calls += len(calls)
+            ids = ",".join(str(tc.get("id")) for tc in calls)
             parts.append(f"a~tc[{ids}]~{kind}")
         elif role == "tool":
+            tool_results += 1
             parts.append(f"t~{m.get('tool_call_id')}~{kind}")
         else:
             parts.append(f"{str(role)[:4]}~{kind}")
-    return "|".join(parts)[:limit]
+    summary = f"s~u={user_turns},tc={tool_calls},tr={tool_results}"
+    if resolved_model:
+        summary += f"|m~{resolved_model}"
+    return (summary + "|" + "|".join(parts))[:limit]
 
 
 def _parse_drop_params(raw) -> list:
@@ -1716,11 +1731,18 @@ def _schedule_transcript_log(
             status_code = stream_status or 0
 
         loop = asyncio.get_running_loop()
-        # V6.x (2026-10-23): 非 200 时附消息骨架 — request_body 截断对图片重的
-        # 请求会吃光预算, 消息结构看不到 (minimax 2013 取证实证), 骨架保取证
-        skeleton = ""
-        if status_code and status_code != 200:
-            skeleton = _message_skeleton(request_body)
+        # V6.x (2026-10-23): 消息骨架 — request_body 截断对图片重的请求会吃光
+        # 预算, 消息结构看不到 (minimax 2013 取证实证), 骨架保取证。
+        # V6.23k (2026-12-05): 全状态都写 (不只非 200) — 骨架同时是 P3 用量信号
+        # 源 (多轮深度/工具失败率), 只写给失败请求的话成功请求零信号 (生产
+        # 2026-12-05 实测 96% body 截断不可解析)。携带解析后模型 (组路由时
+        # requested_model 是 tier:xxx, 无法按模型聚)。
+        skeleton = _message_skeleton(
+            request_body,
+            resolved_model=(channel.get("_actual_model")
+                            or requested_model
+                            or channel.get("_channel_model") or ""),
+        )
         task = _spawn(_write_transcript_log(
             channel_id=channel.get("id"),
             model=requested_model,
