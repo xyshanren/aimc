@@ -60,12 +60,38 @@ def _quadrant_png(colors: list[tuple[int, int, int]], size: int = 128) -> bytes:
     return _encode_png(size, size, b"".join(rows))
 
 
+def _grid_png(cells: list[list[str]], size: int = 256) -> bytes:
+    """N×M 网格图: cells[i][j] 是颜色名 (或 None=白底)。
+
+    V6.23f (2026-12-05): 视觉题升级 — 纯色/象限题 flash 也能满分, 需"数形状/
+    读布局"这类需要视觉理解深度的题。网格图要求模型定位+计数, 小模型易错。
+    """
+    rows_n = len(cells)
+    cols_n = len(cells[0]) if rows_n else 0
+    if rows_n == 0 or cols_n == 0:
+        raise ValueError("grid 需要非空二维数组")
+    cell_h = size // rows_n
+    cell_w = size // cols_n
+    white = (255, 255, 255)
+    out_rows: list[bytes] = []
+    for i in range(rows_n):
+        row_bytes = b""
+        for j in range(cols_n):
+            cname = cells[i][j]
+            color = COLORS[cname] if cname else white
+            row_bytes += bytes(color) * cell_w
+        for _ in range(cell_h):
+            out_rows.append(row_bytes)
+    return _encode_png(cols_n * cell_w, rows_n * cell_h, b"".join(out_rows))
+
+
 def build_image(spec: dict, size: int = 128) -> str:
     """按题库 image 构造器生成 base64 data URI (PNG)。
 
     spec:
       {"type": "solid", "color": "red"}
       {"type": "quadrant", "colors": ["red", "green", "blue", "yellow"]}
+      {"type": "grid", "cells": [["red", null], [null, "blue"]]}  # V6.23f
     """
     kind = spec["type"]
     if kind == "solid":
@@ -74,6 +100,8 @@ def build_image(spec: dict, size: int = 128) -> str:
     elif kind == "quadrant":
         colors = [COLORS[c] for c in spec["colors"]]
         png = _quadrant_png(colors, size=size)
+    elif kind == "grid":
+        png = _grid_png(spec["cells"], size=max(size, 256))
     else:
         raise ValueError(f"未知图片构造器: {kind}")
     b64 = base64.b64encode(png).decode("ascii")

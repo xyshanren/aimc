@@ -22,7 +22,12 @@ from typing import Any, Optional
 # 2026-12-04.3: c3_bugfix 二次调整 — 实测 M4 修法每次不同 (if not nums / len==0 / try / raise),
 #   字符串白名单再宽也漏 (一次冒烟里就没命中)。改为: 静态只验"是可运行代码 + 函数名对",
 #   "有没有空值保护"交 llm_judge 判 (开放题归裁判是 P1 既定原则)。
-BANK_VERSION = "2026-12-04.3"
+# 2026-12-05.1 (V6.23f): 题库加难度梯度 — 修复裁判 bug 后重测发现 m3.1-flash 满分 1.0
+#   (全 16 题全对), 说明现有题对 flash 级模型无区分度, 定级建议会失真 (flash 被建议 T0
+#   进 flagship)。加 5 道旗舰区分题: r5 约束传播计数 / r6 贝叶斯陷阱 / c5 LRU O(1) /
+#   l3 干扰针辨别 / m3+m4 网格计数与定位 (视觉题从"认色"升级到"空间计数/坐标映射")。
+#   需 bump 版本: 新旧分数不可比 (旧 run 缺新题, 维度分会被新题拉低)。
+BANK_VERSION = "2026-12-05.1"
 
 
 @dataclass(frozen=True)
@@ -109,6 +114,39 @@ _REASONING = [
         max_tokens=256,
         notes="1-(1/2)^3",
     ),
+    # V6.23f (2026-12-05): 旗舰区分题 — 现有 4 题 flash 级模型也能全对 (m3.1-flash
+    # 实测满分 1.0), 无法区分旗舰与轻量。加多步约束推理 + 反直觉陷阱。
+    Question(
+        id="r5_constraint_chain",
+        dimension="reasoning",
+        weight=1.0,
+        prompt=("五个盒子 A/B/C/D/E 排成一排，已知：\n"
+                "1. A 在 B 的左边（不一定相邻）\n"
+                "2. C 在 D 的右边（不一定相邻）\n"
+                "3. E 不在最左边也不在最右边\n"
+                "4. B 紧挨着 E 的左边\n"
+                "问：满足所有条件的排列有多少种？只输出数字。"),
+        grader={"type": "regex", "pattern": r"^\s*3\s*(种)?\s*[。.]?\s*$"},
+        max_tokens=512,
+        notes=("V6.23f 旗舰区分题: 约束传播 + 计数。正确答案 3 — 需先由 3+4 推出 "
+               "E∈{2,3,4} 且 B=E-1, 再逐案枚举: E=2 时 A 无处可放 (0); E=3 时 A=1 "
+               "剩 C/D 唯一 (1); E=4 时 A∈{1,2} 各配一种 D<C (2)。合计 3。"
+               "小模型常漏 E=2 无解或重复计数。grader 精确 3, 实测出现其他正确值再放宽。"),
+    ),
+    Question(
+        id="r6_bayes_trap",
+        dimension="reasoning",
+        weight=1.0,
+        prompt=("某种病在人群中的发病率是 1/1000。现有一种检测："
+                "患者检测呈阳性的概率是 99%（灵敏度），"
+                "健康人检测呈阴性的概率是 99%（特异度）。"
+                "某人检测呈阳性，他真正患病的概率最接近下面哪个值？"
+                "只输出一个百分数（如 9% 或 50%），不要解释。"),
+        grader={"type": "regex", "pattern": r"(9|9\.0|9\.02|约\s*9)\s*%|0\.09"},
+        max_tokens=512,
+        notes=("V6.23f 旗舰区分题: 贝叶斯反直觉陷阱。正确答案 ≈9% (99/1098), "
+               "常见错答 99% (忽略基础率)。小模型极易答 99%。"),
+    ),
 ]
 
 
@@ -190,6 +228,31 @@ _CODE = [
         max_tokens=256,
         notes="可变默认参数陷阱 — 正确答案就是 1 2 3 (acc 跨调用共享但长度递增)",
     ),
+    # V6.23f: 旗舰区分题 — 现有 4 题 flash 级全对, 加需要算法设计思维的题。
+    Question(
+        id="c5_lru_cache",
+        dimension="code",
+        weight=1.0,
+        prompt=("用 Python 实现一个 LRU 缓存类 LRUCache，支持：\n"
+                "1. __init__(self, capacity) 容量为正整数\n"
+                "2. get(key) 命中返回值，未命中返回 -1\n"
+                "3. put(key, value) 写入；容量满时淘汰最久未使用的键\n"
+                "要求 get 和 put 都是 O(1)。只输出代码块，不要解释。"),
+        grader=[
+            {"type": "code_static", "weight": 0.3, "must_compile": True,
+             "must_contain": ["class LRUCache", "def get", "def put"]},
+            {"type": "llm_judge", "weight": 0.7,
+             "rubric": ("满分: 用 dict + 双向链表 (或 OrderedDict) 实现 O(1) get/put, "
+                        "正确处理 ①容量满淘汰最久未用 ②get 命中也要更新最近使用顺序 "
+                        "③put 已存在的键要更新值且刷新顺序 ④capacity=1 边界。"
+                        "用 list 模拟队列 (O(n) 查找) 给 0.5; 只用 dict 不维护顺序 (淘汰随机) 给 0.2; "
+                        "无法运行给 0。")},
+        ],
+        max_tokens=1536,
+        notes=("V6.23f 旗舰区分题: LRU 的 O(1) 实现需要 dict+双向链表协同, "
+               "flash 级模型常写成 list 扫描 (O(n)) 或忘记 get 也要刷新顺序。"
+               "静态只验结构, 正确性交裁判 (修法形态不唯一: 手写链表 / OrderedDict 都对)。"),
+    ),
 ]
 
 
@@ -267,6 +330,22 @@ _LONG_CONTEXT = [
         max_tokens=256,
         notes="双针检索 (两根针分散在首尾两侧)",
     ),
+    # V6.23f: 旗舰区分题 — 现有 2 题是"单纯检索"(flash 全对), 加需辨别干扰针的题。
+    Question(
+        id="l3_distractor",
+        dimension="long_context",
+        weight=1.0,
+        prompt=("根据上面的长文回答：文中项目预算的**最终值**是多少万元？只写数字，不要输出其他内容。"),
+        context={"type": "needle", "position": "spread", "filler_units": 600,
+                 "needles": ["补充说明：项目预算初值为 96 万元。",
+                             "补充说明：项目预算经修订后最终为 128 万元。",
+                             "补充说明：早期讨论曾提议预算 200 万元（已否决）。"]},
+        grader={"type": "regex", "pattern": r"^\s*128\s*(万元)?\s*[。.]?\s*$"},
+        max_tokens=256,
+        notes=("V6.23f 旗舰区分题: 干扰针辨别 — 3 根针含初值(96)/最终值(128)/已否决值(200), "
+               "需理解'最终值'语义而非取任一数字。filler 加到 600 段 (~24k 字) 增大检索难度。"
+               "小模型常答 96 或 200。grader 要求精确 128 (排除其他干扰值)。"),
+    ),
 ]
 
 
@@ -295,6 +374,41 @@ _MULTIMODAL = [
         grader={"type": "regex", "pattern": r"红[^,，]*[,，][^,，]*绿[^,，]*[,，][^,，]*蓝[^,，]*[,，][^,，]*黄"},
         max_tokens=256,
         notes="四象限定位 + 顺序输出",
+    ),
+    # V6.23f: 旗舰区分题 — 现有 2 题 (认色/象限) flash 全对, 加需要空间计数 + 定位的题。
+    Question(
+        id="m3_grid_count",
+        dimension="multimodal",
+        weight=1.0,
+        prompt=("这张图是一个 3×3 的网格（3 行 3 列），部分格子是红色，其余是白色。"
+                "请数出红色格子的总数，只输出一个数字，不要输出其他内容。"),
+        image={"type": "grid", "cells": [
+            ["red", None, "red"],
+            [None, "red", None],
+            ["red", None, None],
+        ]},
+        grader={"type": "regex", "pattern": r"^\s*4\s*(个)?\s*[。.]?\s*$"},
+        max_tokens=128,
+        notes=("V6.23f 旗舰区分题: 网格计数 — 需视觉定位 + 计数 (4 个红格: 左上/右上/中心/左下)。"
+               "m4 实测 m1_solid 答错 (浅绿色), 小模型在计数题上更易错 (漏数/多数)。"
+               "grader 要求精确 4。"),
+    ),
+    Question(
+        id="m4_grid_position",
+        dimension="multimodal",
+        weight=1.0,
+        prompt=("这张图是一个 3×3 的网格（3 行 3 列）。"
+                "请按 从上到下、从左到右 的顺序，输出所有**蓝色**格子所在的行列位置，"
+                "格式为「行,列」，多个之间用分号分隔（如 1,2;3,3）。不要输出其他内容。"),
+        image={"type": "grid", "cells": [
+            [None, "blue", None],
+            [None, None, None],
+            ["blue", None, "blue"],
+        ]},
+        grader={"type": "regex", "pattern": r"1\s*[,，]\s*2\s*[;；]\s*3\s*[,，]\s*1\s*[;；]\s*3\s*[,，]\s*3"},
+        max_tokens=256,
+        notes=("V6.23f 旗舰区分题: 网格定位 — 需视觉坐标映射 + 顺序输出 "
+               "(蓝格在 1行2列 / 3行1列 / 3行3列)。比 m2_quadrant 更难 (需行列编号推理)。"),
     ),
 ]
 
