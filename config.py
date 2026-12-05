@@ -122,6 +122,12 @@ class Settings(BaseSettings):
     eval_exclude_channels: list[str] = ["modelscope_inference", "sensenova_official"]
     # eval_retry_429: 单题 429 重试次数 (退避重试, 免费池限流通常是瞬时)
     eval_retry_429: int = 2                 # env: AIMC_EVAL_RETRY_429
+    # V6.23e: 裁判 max_tokens (思考型裁判先思考再输出 JSON, 256 必截断在 reason
+    # 中间 → 解析失败记 0 分; 生产 14/144 题假 0)。1024 给思考留余量。
+    eval_judge_max_tokens: int = 1024       # env: AIMC_EVAL_JUDGE_MAX_TOKENS
+    # eval_judge_retry: 裁判空返回/解析失败重试次数 (耗尽 → 该子项标 unavailable
+    # 不计入, 不把故障当 0 分拉低题目)
+    eval_judge_retry: int = 2               # env: AIMC_EVAL_JUDGE_RETRY
 
     # === 告警通道（Phase 试用简化）===
     # alert_channel:

@@ -33,6 +33,8 @@ class GradeResult:
     score: float          # 0..1, 题目级合成分
     detail: str           # 人类可读的判定说明
     sub_results: list["GradeResult"] = field(default_factory=list)
+    # V6.23e: 子项不可用 (裁判故障) — 不计入加权, 其余子项重新归一化
+    unavailable: bool = False
 
 
 def _norm(s: str) -> str:
@@ -172,7 +174,15 @@ async def _grade_llm_judge(spec: dict, output: str,
         if m is None:
             return GradeResult(0.0, f"llm_judge: 硬性 {spec['must_match']!r} 未命中, 判 0")
     answer = output[:_TRUNCATE]
-    score, reason = await judge_fn(question=question, answer=answer, rubric=spec["rubric"])
+    result = await judge_fn(question=question, answer=answer, rubric=spec["rubric"])
+    # V6.23e: judge_fn 返回 None = 裁判不可用 (解析失败/空返回/调用失败, 已重试)。
+    # 标 unavailable → grade_question 重新归一化 (其余子项按剩余权重算), 不把
+    # 裁判故障当 0 分拉低题目。生产实证: 裁判 JSON 截断 + 空返回致 14/144 题假
+    # 0 分 (m4 code 维 0.64 vs 真实 ~0.9, 误判 m3.1-flash > m4)。
+    if result is None:
+        return GradeResult(0.0, "llm_judge: 裁判不可用 (judge_error, 不计入)",
+                           unavailable=True)
+    score, reason = result
     # 裁判可能返回 0..100, 归一化到 0..1
     score = max(0.0, min(1.0, float(score)))
     return GradeResult(score, f"llm_judge: {score:.2f} ({reason[:200]})")
@@ -202,6 +212,7 @@ async def grade_question(question: Question, output: str,
 
     subs: list[GradeResult] = []
     weighted = 0.0
+    avail_w = 0.0  # V6.23e: 仅统计可用子项的权重 (裁判故障子项不计入)
     for spec in specs:
         fn = JUDGE_TYPES.get(spec["type"])
         if fn is None:
@@ -213,8 +224,16 @@ async def grade_question(question: Question, output: str,
         subs.append(sub)
         if spec.get("hard") and sub.score < 1.0:
             return GradeResult(0.0, f"硬性检查未过: {sub.detail}", subs)
-        weighted += sub.score * float(spec.get("weight", 1.0))
+        w = float(spec.get("weight", 1.0))
+        if sub.unavailable:
+            continue  # 裁判故障: 不拉低题目分, 剩余子项重新归一化
+        weighted += sub.score * w
+        avail_w += w
 
-    score = weighted / total_w
+    score = weighted / avail_w if avail_w > 0 else 0.0
     detail = " | ".join(f"{s.score:.2f}: {s.detail}" for s in subs)
+    # V6.23e: 全部子项都不可用 (如唯一 grader 是 llm_judge 且裁判故障) → 题目
+    # 无法评分, 标 unavailable 让上层排除出维度计算 (不记 0 分)。
+    if avail_w <= 0:
+        return GradeResult(0.0, detail, subs, unavailable=True)
     return GradeResult(score, detail, subs)

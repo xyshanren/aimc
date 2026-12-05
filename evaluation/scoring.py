@@ -38,6 +38,12 @@ def dimension_scores(results: Iterable[QuestionResult]) -> dict[str, float]:
     for r in results:
         if r.skipped:
             continue
+        # V6.23e: errored (调用失败/429/空 content/裁判全不可用) 不计入维度平均 —
+        # 供给侧故障不是模型能力证据 (与 P3 "429/配额不能当能力降档证据" 同源)。
+        # 错误数仍由 run.errors 上报, 不隐藏。生产实证: 裁判故障 14/144 题假 0 分
+        # 把 m4 code 维压到 0.64 (真实 ~0.9), 误判 m3.1-flash > m4。
+        if r.errored:
+            continue
         acc.setdefault(r.question.dimension, []).append((r.score, r.question.weight))
     out: dict[str, float] = {}
     for dim, items in acc.items():

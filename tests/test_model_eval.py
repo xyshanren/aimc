@@ -656,3 +656,109 @@ def test_eval_models_filters_non_chat(db_session, monkeypatch):
         f"应只保留 chat+active, 实际 {sorted(got)}"
     )
     assert data["count"] == 3
+
+
+# ============================================================ V6.23e 裁判可靠性
+
+def test_parse_judge_json_full():
+    """完整 JSON 正常解析"""
+    from evaluation.runner import _parse_judge_json
+    s, r = _parse_judge_json('{"score": 0.8, "reason": "对"}')
+    assert abs(s - 0.8) < 1e-9 and r == "对"
+
+
+def test_parse_judge_json_truncated_regex_fallback():
+    """V6.23e: 截断 JSON (256 max_tokens 实证) 正则捞 score, 不再记 0"""
+    from evaluation.runner import _parse_judge_json
+    # 模拟截断在 reason 中间 (生产实证形态)
+    s, r = _parse_judge_json('{"score": 1.0, "reason": "正确 JOIN customers 与 order')
+    assert abs(s - 1.0) < 1e-9, "截断 JSON 应正则捞出 score=1.0"
+    assert "截断" in r
+
+
+def test_parse_judge_json_empty_returns_none():
+    """空返回 → None (裁判不可用, 不记 0)"""
+    from evaluation.runner import _parse_judge_json
+    assert _parse_judge_json("") is None
+    assert _parse_judge_json("   ") is None
+    assert _parse_judge_json("完全不是 JSON") is None
+
+
+def test_grade_llm_judge_unavailable_not_counted():
+    """V6.23e: judge_fn 返回 None → 该子项 unavailable, 题目按剩余权重归一化"""
+    import asyncio as _a
+    from evaluation.graders import grade_question
+    from evaluation.question_bank import Question
+
+    q = Question(id="r2", dimension="reasoning", weight=1.0, prompt="p",
+                 grader=[{"type": "regex", "pattern": "不能", "weight": 0.5},
+                         {"type": "llm_judge", "weight": 0.5, "rubric": "r"}])
+
+    async def _judge_none(question, answer, rubric):
+        return None  # 裁判不可用
+
+    res = _a.run(grade_question(q, "不能, 因为中项不周延", judge_fn=_judge_none))
+    # regex 命中满分, llm_judge 不可用 → 归一化后仍 1.0 (不是 0.5)
+    assert abs(res.score - 1.0) < 1e-9, f"裁判故障不应拉低, 实际 {res.score}"
+    assert any(s.unavailable for s in res.sub_results), "llm_judge 子项应标 unavailable"
+
+
+def test_grade_all_subgraders_unavailable_marks_question():
+    """V6.23e: 唯一 grader 是 llm_judge 且裁判故障 → 整题 unavailable"""
+    import asyncio as _a
+    from evaluation.graders import grade_question
+    from evaluation.question_bank import Question
+
+    q = Question(id="x", dimension="reasoning", weight=1.0, prompt="p",
+                 grader={"type": "llm_judge", "rubric": "r"})
+
+    async def _judge_none(question, answer, rubric):
+        return None
+
+    res = _a.run(grade_question(q, "答案", judge_fn=_judge_none))
+    assert res.unavailable, "全子项不可用应标 unavailable (上层排除出维度)"
+
+
+def test_dimension_scores_excludes_errored():
+    """V6.23e: errored 题不计入维度平均 (供给故障非能力证据)"""
+    from evaluation.scoring import dimension_scores, QuestionResult
+    from evaluation.question_bank import Question
+
+    q_ok = Question(id="a", dimension="reasoning", weight=1.0, prompt="p",
+                    grader={"type": "exact", "expected": "x"})
+    q_err = Question(id="b", dimension="reasoning", weight=1.0, prompt="p",
+                     grader={"type": "exact", "expected": "y"})
+    results = [
+        QuestionResult(q_ok, 1.0, "ok"),
+        QuestionResult(q_err, 0.0, "429", errored=True),
+    ]
+    dims = dimension_scores(results)
+    assert abs(dims["reasoning"] - 1.0) < 1e-9, \
+        f"errored 题应排除, 维度分应=1.0, 实际 {dims['reasoning']}"
+
+
+def test_run_evaluation_empty_content_retried(monkeypatch):
+    """V6.23e: 上游空 content 重试 (i4 实证 glm-5.4 一次正常一次空)"""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    from config import settings
+
+    monkeypatch.setattr(settings, "eval_retry_429", 2, raising=False)
+    monkeypatch.setattr(router_mod, "route_engine",
+                        _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+
+    calls = {"n": 0}
+
+    async def _empty_first(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        prompt = messages[0]["content"]
+        prompt = prompt[0]["text"] if isinstance(prompt, list) else prompt
+        if calls["n"] == 1 and "只输出 OK" in prompt:  # i4 首击空
+            return {"content": "", "prompt_tokens": 1, "completion_tokens": 0}, None
+        return await _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout)
+
+    monkeypatch.setattr(runner, "_call_upstream", _empty_first)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.errors == 0, "空 content 应重试成功, 不计错"

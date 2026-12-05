@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -172,39 +173,83 @@ async def _call_upstream(base_url: str, api_key: str, upstream_model: str,
 
 # ============================================================ LLM 裁判
 
-async def _default_judge(question: Question, answer: str, rubric: str) -> tuple[float, str]:
+# V6.23e: 裁判 JSON 解析兜底 — 截断 JSON (max_tokens 不够写完 reason) 用正则
+# 捞 score。生产实证: 256 max_tokens + 思考型裁判 → `{"score": 1.0, "reason`
+# 截断 → rfind("}") 找不到闭合 → 记 0 分 (14/144 题假 0)。
+_JUDGE_SCORE_RE = re.compile(r'"score"\s*:\s*([0-9]*\.?[0-9]+)')
+
+
+def _parse_judge_json(content: str) -> Optional[tuple[float, str]]:
+    """解析裁判输出 → (score, reason) 或 None (无法解析).
+
+    三级: ① 正常 JSON (容忍前后包话) ② 截断 JSON 正则捞 score ③ 失败 None。
+    """
+    if not content or not content.strip():
+        return None
+    # ① 完整 JSON: find("{") .. rfind("}")
+    start, end = content.find("{"), content.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            obj = json.loads(content[start:end + 1])
+            if isinstance(obj, dict):
+                return float(obj.get("score", 0.0)), str(obj.get("reason", ""))
+        except (ValueError, TypeError):
+            pass
+    # ② 截断 JSON: 正则捞 score (reason 缺失无妨, 分数才是评测依据)
+    m = _JUDGE_SCORE_RE.search(content)
+    if m:
+        try:
+            return float(m.group(1)), "(reason 截断, 仅取 score)"
+        except ValueError:
+            return None
+    return None
+
+
+async def _default_judge(question: Question, answer: str, rubric: str):
     """默认裁判: 复用路由选渠道, 把 题目+答案+评分细则 发给 eval_judge_model.
 
-    裁判要求输出 {"score": 0..1, "reason": "..."} (JSON), 解析失败按 0 分 + 说明。
+    V6.23e 修正 (生产 14/144 题假 0 分):
+    - max_tokens 256 → settings.eval_judge_max_tokens (默认 1024, 思考型裁判
+      先思考再输出 JSON, 256 必截断在 reason 中间)
+    - 空返回/解析失败重试 (settings.eval_judge_retry 次), 仍失败返回 None
+      → grader 标 unavailable, 该子项不计入 (不把故障当 0 分拉低题目)
+
+    返回: (score, reason) | None (裁判不可用)
     """
     from gateway.router import route_engine
     await route_engine._auto_refresh_if_stale()
     judge_model = settings.eval_judge_model
     judge_ch = route_engine.select_channel(judge_model)
     if judge_ch is None:
-        return 0.0, f"裁判渠道不可用 ({judge_model})"
+        return None  # 渠道不可用 → 裁判不可用 (不记 0)
     base_url = (judge_ch.get("api_base") or judge_ch.get("base_url") or "").strip()
     if not base_url or not _validate_target(base_url):
-        return 0.0, f"裁判渠道 URL 非法: {base_url!r}"
+        return None
     upstream = judge_ch.get("_channel_model") or judge_model
     messages = [
         {"role": "system",
          "content": "你是模型评测裁判。根据评分细则严格打分，只输出 JSON：{\"score\": 0到1的小数, \"reason\": \"一句话理由\"}。"},
         {"role": "user", "content": f"【评分细则】\n{rubric}\n\n【题目】\n{question.prompt}\n\n【模型答案】\n{answer}"},
     ]
-    data, err = await _call_upstream(base_url, judge_ch.get("api_key") or "",
-                                     upstream, messages, max_tokens=256,
-                                     timeout=settings.request_timeout)
-    if err:
-        return 0.0, f"裁判调用失败: {err}"
-    content = (data or {}).get("content") or ""
-    try:
-        obj = json.loads(content[content.find("{"):content.rfind("}") + 1])
-        score = float(obj.get("score", 0.0))
-        reason = str(obj.get("reason", ""))
-        return max(0.0, min(1.0, score)), reason
-    except (ValueError, KeyError, TypeError):
-        return 0.0, f"裁判输出非预期 JSON: {content[:120]!r}"
+    max_tokens = int(getattr(settings, "eval_judge_max_tokens", 1024))
+    retries = int(getattr(settings, "eval_judge_retry", 2))
+    last_err = ""
+    for attempt in range(retries + 1):
+        data, err = await _call_upstream(base_url, judge_ch.get("api_key") or "",
+                                         upstream, messages, max_tokens=max_tokens,
+                                         timeout=settings.request_timeout)
+        if err:
+            last_err = err
+        else:
+            parsed = _parse_judge_json((data or {}).get("content") or "")
+            if parsed is not None:
+                score, reason = parsed
+                return max(0.0, min(1.0, score)), reason
+            last_err = "裁判输出无法解析"
+        if attempt < retries:
+            await asyncio.sleep(1.5 * (attempt + 1))  # 1.5s, 3s 退避
+    logger.warning("裁判不可用 (重试 %d 次仍失败): %s", retries, last_err[:150])
+    return None
 
 
 # ============================================================ 主入口
@@ -276,14 +321,21 @@ async def run_evaluation(
             messages = build_messages(q, image_uri)
             t0 = time.time()
             # V6.23: 单题 429 退避重试 (免费池限流通常是瞬时; 评测低频, 重试值得)
+            # V6.23e: 空 content 也重试 (上游偶发空返回, i4_exact_token 实证
+            # glm-5.4 两次评测一次正常一次空 → 0 分)。空/429 都算可重试故障。
             retries = int(getattr(settings, "eval_retry_429", 0))
             data = None
             err = None
             for attempt in range(retries + 1):
                 data, err = await _call_upstream(base_url, api_key, upstream, messages,
                                                  q.max_tokens, timeout=settings.request_timeout)
-                if not err or "429" not in err:
-                    break
+                if err:
+                    if "429" not in err:
+                        break  # 非限流错误不重试 (如 400 client_error)
+                elif not (data or {}).get("content", "").strip():
+                    err = "上游返回空 content"
+                else:
+                    break  # 成功且非空
                 if attempt < retries:
                     await asyncio.sleep(2 ** attempt)  # 1s, 2s 退避
             latency = int((time.time() - t0) * 1000)
@@ -292,6 +344,11 @@ async def run_evaluation(
                                       latency_ms=latency, errored=True)
             content = data["content"]
             verdict = await grade_question(q, content, judge_fn=judge_fn)
+            # V6.23e: 全子项不可用 (如唯一 grader 是 llm_judge 且裁判故障) →
+            # 题目无法评分, 标 errored 让维度计算排除 (不记 0 分拉低维度)。
+            if verdict.unavailable:
+                return QuestionResult(q, 0.0, verdict.detail,
+                                      latency_ms=latency, errored=True)
             return QuestionResult(
                 q, verdict.score, verdict.detail,
                 latency_ms=latency,
