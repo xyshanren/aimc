@@ -68,10 +68,10 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
     """对单个模型跑一轮 agent 评测 (全部任务 × samples 次) → 落库, 返回行数.
 
     任务内任一次调用失败: 该采样记 pass=False (供给侧失败也如实反映 —
-    与主评测"能力分/实得分"双轨不同, agent 评测本就测"交付可用性",
-    失败即不可用)。
+    agent 评测测"交付可用性", 失败即不可用); 全采样均为供给失败 → 该任务
+    标 supply_failed (不是能力 0 分)。
     """
-    from evaluation.runner import _call_upstream, _validate_target
+    from evaluation import upstream
     from gateway.router import route_engine
 
     await route_engine._auto_refresh_if_stale()
@@ -84,7 +84,7 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
             channel_error="无订阅/免费渠道 (成本闸门拦截)"))
 
     base_url = (ch.get("api_base") or ch.get("base_url") or "").strip()
-    if not base_url or not _validate_target(base_url):
+    if not base_url or not upstream._validate_target(base_url):
         return await _insert(AgentEvalRun(
             model=model, task_id="(no-channel)", suite_version=AGENT_TASK_SUITE_VERSION,
             status="channel_error", samples=samples, passed=0, score=None,
@@ -95,49 +95,73 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
     rows = 0
     for task in tasks:
         passed = 0
+        supply_fail = 0
         first_fail = ""
         for _ in range(samples):
             content, err = await _call_model(base_url, ch.get("api_key") or "",
-                                             upstream, task, samples > 1)
+                                             upstream, task)
             if err:
+                supply_fail += 1
                 first_fail = first_fail or f"调用失败: {err[:120]}"
                 continue
             res = evaluate_solution(content, task.tests)
             if res["score"] == 1.0:
                 passed += 1
             else:
-                first_fail = first_fail or res["detail"][:120]
+                # V6.24: 取证 — 语法错误/格式失败带上输出片段, 判断是"没给代码"
+                # 还是"输出截断" (glm-5.3 a1/a2 三采样全语法错误, 无片段没法查)
+                snippet = " | 输出片段: " + " ".join(content.split())[:80]
+                first_fail = first_fail or (res["detail"][:120] + snippet)
+        # V6.24: 全采样都是供给失败 (429/空/无 choices) → supply_failed, 不是能力 0 分
+        # (kimi-k3 sensenova 死池 3/3 全 429 之前显示 0%, 误导).
+        status = "supply_failed" if passed == 0 and supply_fail == samples else "completed"
         rows += await _insert(AgentEvalRun(
             model=model, task_id=task.id, suite_version=AGENT_TASK_SUITE_VERSION,
-            status="completed", samples=samples, passed=passed,
+            status=status, samples=samples, passed=passed,
             score=round(passed / samples, 4), detail=first_fail or "",
             channel_name=ch.get("name") or "",
             upstream_model=upstream))
-        logger.info("[agent_eval] %s %s %d/%d", model, task.id, passed, samples)
+        logger.info("[agent_eval] %s %s %d/%d status=%s",
+                    model, task.id, passed, samples, status)
     return rows
 
 
+def _is_transient(err: str) -> bool:
+    """瞬时供给故障 — 重试有意义; 硬错误 (400 client_error 等) 不重试白等."""
+    e = err.lower()
+    return ("429" in err or "连接失败" in err or "timeout" in e or "超时" in err
+            or "响应无 choices" in err or "空 content" in err)
+
+
 async def _call_model(base_url: str, api_key: str, upstream: str,
-                      task: AgentTask, retry_empty: bool = True):
-    """单次调用: 返回 (content, err). 空返回重试 1 次 (与主评测同容忍)."""
-    from evaluation.runner import _call_upstream
+                      task: AgentTask):
+    """单次调用: 返回 (content, err). 瞬时故障按 eval_retry_429 退避重试.
+
+    V6.24: 重试次数与主评测对齐 (默认 2 重试), 瞬时判定含 429/连接失败/
+    超时/响应无 choices/空 content (m3.1-flash a1/a2 曾有大量无 choices, 
+    kimi-k3 429 死池 — 重试再多也无救, 由 supply_failed 状态区分).
+    """
     from config import settings
+    from evaluation import upstream as _up
 
     messages = [{"role": "user", "content": task.prompt}]
+    retries = int(getattr(settings, "eval_retry_429", 2))
     last_err = ""
-    for attempt in range(2):
-        data, err = await _call_upstream(
+    for attempt in range(retries + 1):
+        data, err = await _up._call_upstream(
             base_url, api_key, upstream, messages, task.max_tokens,
             timeout=settings.request_timeout)
         if err:
             last_err = err
+            if not _is_transient(err):
+                break  # 硬错误不重试
         else:
             content = (data or {}).get("content", "") or ""
             if content.strip():
                 return content, None
             last_err = "上游返回空 content"
-        if attempt == 0:
-            await asyncio.sleep(1.0)  # 瞬时故障 1s 退避
+        if attempt < retries:
+            await asyncio.sleep(2 ** attempt)  # 1s, 2s 退避
     return None, last_err
 
 

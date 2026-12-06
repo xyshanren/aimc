@@ -41,7 +41,7 @@ from db.models import (
     ModelChangeSuggestion, ModelEvalRun, ModelGroup, ModelGroupMember, ModelRegistry,
     RequestTranscript, UsageLog,
 )
-from evaluation.scoring import TIER_ORDER  # 能力档序单一事实源 (P2 入组校验共用)
+from evaluation.constants import TIER_ORDER  # 能力档序单一事实源 (P2 入组校验共用)
 
 logger = logging.getLogger(__name__)
 

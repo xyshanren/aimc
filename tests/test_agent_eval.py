@@ -155,7 +155,7 @@ class _MockPersist:
 
 def test_run_agent_eval_sampling(monkeypatch):
     """参考解 3 采样全过 → score 1.0; 渠道选择必须用订阅/免费档位."""
-    import evaluation.runner as er_mod
+    from evaluation import upstream as up_mod
     from evaluation import agent_runner
 
     refs = {
@@ -234,8 +234,8 @@ def test_run_agent_eval_sampling(monkeypatch):
         return {"content": "```python\n" + code + "```",
                 "prompt_tokens": 10, "completion_tokens": 5}, None
 
-    monkeypatch.setattr(er_mod, "_call_upstream", _fake_upstream)
-    monkeypatch.setattr(er_mod, "_validate_target", lambda url: True)
+    monkeypatch.setattr(up_mod, "_call_upstream", _fake_upstream)
+    monkeypatch.setattr(up_mod, "_validate_target", lambda url: True)
 
     insert_hits = []
     orig_insert = agent_runner._insert

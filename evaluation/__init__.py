@@ -1,18 +1,15 @@
-"""模型评测模块 (P1, 2026-12-04)
+"""评测模块 (V6.24, 2026-12-06)
 
-定位: 轻量自建评测 — 给新模型出定级报告, 用一段时间后按使用数据修正.
-不做成"测评机构"级别: 题库小 (16 题 / 5 维)、评分器脚本优先 + LLM 裁判兜底.
+静态题库评测 (question_bank / runner / graders / scoring / report) 已下线 —
+单轮知识/代码问答对现代模型已无区分度, Agent 行为评测更有意义 (用户拍板)。
 
-分层 (各层可独立单测):
-- question_bank: 版本化题库 (改题必须 bump BANK_VERSION, 否则历史报告不可比)
-- graders:       单题评分器 (exact / regex / json / constraints / code_static / llm_judge)
-- scoring:       维度分 → 总分 → 定级建议 (对齐 registry 的 T0/T1/T2 语义)
-- runner:        跑题 (复用路由选渠道 + 上游直调, 不经网关回环)
-- report:        落库 + 报告组装
-
-不在 P1 范围: 自动入组 (P2)、usage_logs 数据回流修正 (P3)。
+保留的组件 (按需 import, __init__ 不拉重依赖):
+- agent_tasks:    Agent 边界评测任务集 (三族确定性任务)
+- agent_runner:   T0/T1 边界评测执行器 (候选闸门 + 采样 + 落库)
+- sandbox:        确定性判定沙箱 (AST 白名单 + 受限子进程)
+- usage_feedback: P3 用量回流修正建议
+- constants:      能力档序单一事实源 (TIER_ORDER)
+- upstream:       锁渠道直调上游 helper (HTTP + 出站护栏)
 """
 
-from evaluation.question_bank import BANK_VERSION, DIMENSIONS, QUESTIONS, Question
-
-__all__ = ["BANK_VERSION", "DIMENSIONS", "QUESTIONS", "Question"]
+__all__: list[str] = []

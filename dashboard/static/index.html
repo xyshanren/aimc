@@ -503,43 +503,8 @@
             </div>
         </section>
 
-        <!-- ===== 模型评测 (P1, 2026-12-04) ===== -->
+        <!-- ===== 评测 (V6.24): P3 用量回流 + Agent 边界评测; 静态题库评测已下线 ===== -->
         <section class="page" id="page-eval">
-            <div class="card">
-                <div class="card-title">
-                    <span class="card-title-main">模型评测</span>
-                    <span class="card-title-sub">题库版本 <code id="eval-bank-version">—</code> · 内置 5 维题库跑分 → 定级建议 (人工确认后才入组)</span>
-                </div>
-                <div class="card-body">
-                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-                        <select id="eval-model-select" class="btn" style="min-width:280px;text-align:left;"></select>
-                        <button class="btn btn-primary" id="eval-run-btn" onclick="evalStart()">开始评测</button>
-                        <span id="eval-run-state" class="meta"></span>
-                    </div>
-                    <div id="eval-models-info" style="font-size:12px;color:var(--text-secondary);margin-top:8px;"></div>
-                </div>
-            </div>
-
-            <div class="card">
-                <div class="card-title">
-                    <span class="card-title-main">评测记录</span>
-                    <span class="card-title-sub">点击一行查看单题明细</span>
-                </div>
-                <div class="card-body scroll-y-420" id="eval-runs-list">
-                    <div class="loading">加载中…</div>
-                </div>
-            </div>
-
-            <div class="card" id="eval-detail-card" hidden>
-                <div class="card-title">
-                    <span class="card-title-main">评测详情 <span id="eval-detail-title"></span></span>
-                    <span class="card-title-sub">维度分 · 单题分 · 定级建议</span>
-                </div>
-                <div class="card-body" id="eval-detail-body">
-                    <p class="loading">加载中…</p>
-                </div>
-            </div>
-
             <div class="card">
                 <div class="card-title">
                     <span class="card-title-main">使用数据回流修正 <span class="card-title-sub">P3 — 用量证据 → 组/tier 调整建议（审批与「建议中心」同一流程）</span></span>

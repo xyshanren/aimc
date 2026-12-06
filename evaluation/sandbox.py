@@ -179,8 +179,10 @@ def evaluate_solution(output: str, tests: list[dict],
 
     返回 {"score": 0..1, "detail": str, "passed": n, "total": n}
     """
-    from evaluation.graders import _extract_code  # 复用已有抽取 (``` 代码块)
-    code = _extract_code(output)
+    # V6.24: _extract_code 原在 evaluation/graders (静态题库评测已下线), 内联
+    import re as _re
+    _m = _re.search(r"```(?:python|py)?\s*(.*?)```", output, _re.S)
+    code = _m.group(1).strip() if _m else output.strip()
     if not code.strip():
         return {"score": 0.0, "detail": "未找到代码", "passed": 0, "total": len(tests)}
     ok, reason = lint_code(code)

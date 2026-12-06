@@ -3263,106 +3263,6 @@ async function loadJsonCard(containerId, url, renderer, after) {
 function loadChannelsCard() { return loadJsonCard('channels-list', '/dashboard/api/channels', renderChannels, filterChannels); }
 function loadPricesCard() { return loadJsonCard('prices-list', '/dashboard/api/prices', renderPrices, filterChannels); }
 
-// ===== 模型评测 (P1, 2026-12-04) =====
-async function loadEvalModels() {
-    const sel = document.getElementById('eval-model-select');
-    const info = document.getElementById('eval-models-info');
-    const v = document.getElementById('eval-bank-version');
-    if (!sel) return;
-    try {
-        const resp = await authFetch('/dashboard/api/eval/models');
-        if (!resp.ok) return;
-        const data = await resp.json();
-        if (v) v.textContent = data.bank_version || '—';
-        sel.innerHTML = '';
-        (data.items || []).forEach(m => {
-            const opt = document.createElement('option');
-            opt.value = m.model;
-            let label = m.model;
-            if (m.modality) label += ' [' + m.modality + ']';
-            if (m.tier) label += ' · ' + m.tier;
-            opt.textContent = label;
-            sel.appendChild(opt);
-        });
-        if (info) {
-            const total = (data.items || []).length;
-            info.textContent = total + ' 个可评测模型';
-        }
-    } catch (e) { console.warn('loadEvalModels failed:', e); }
-}
-
-async function loadEvalRuns() {
-    const container = document.getElementById('eval-runs-list');
-    if (!container) return;
-    try {
-        const resp = await authFetch('/dashboard/api/eval/runs?limit=50');
-        if (!resp.ok) return;
-        const data = await resp.json();
-        const items = data.items || [];
-        if (!items.length) {
-            container.innerHTML = '<p class="loading">暂无评测记录 — 选一个模型点「开始评测」</p>';
-            return;
-        }
-        const rows = items.map(r => {
-            const pct = r.total_score === null || r.total_score === undefined
-                ? '<span class="badge badge-warn">失败</span>'
-                : '<b>' + Math.round(r.total_score * 100) + '</b> 分';
-            // V6.23m: 实得分 (errored 按 0) — 能力分排除失败题会虚高, 实得分
-            // 给出"这次评测真实拿到了多少" (qwen3.5-4b: 能力 96 分但实得 70)
-            let effBadge = '';
-            if (r.effective_total !== null && r.effective_total !== undefined
-                && r.total_score !== null && r.total_score !== undefined
-                && Math.abs(r.effective_total - r.total_score) > 0.005) {
-                effBadge = ' <span class="badge badge-warn" title="供给失败题按 0 计的实得分；覆盖 '
-                    + Math.round((r.coverage || 0) * 100) + '% 题库">实得 '
-                    + Math.round(r.effective_total * 100) + '</span>';
-            }
-            const tier = (r.tier || '—') + ' <span class="text-muted">→ ' + esc(r.group || '') + '</span>';
-            return '<tr onclick="evalOpenDetail(' + r.id + ')" style="cursor:pointer">'
-                + '<td>#' + r.id + '</td>'
-                + '<td><b>' + esc(r.model) + '</b></td>'
-                + '<td>' + pct + effBadge + '</td>'
-                + '<td>' + tier + '</td>'
-                + '<td>' + esc(r.confidence || '—') + (r.errors ? ' <span class="badge badge-warn">' + r.errors + ' 题失败</span>' : '') + '</td>'
-                + '<td><span class="text-muted">' + esc(r.bank_version || '—') + '</span></td>'
-                + '<td>' + (r.created_at || '').replace('T', ' ').slice(0, 19) + '</td>'
-                + '</tr>';
-        }).join('');
-        container.innerHTML = '<table class="table"><thead><tr>'
-            + '<th>#</th><th>模型</th><th>总分</th><th>定级建议</th><th>置信</th><th>题库</th><th>时间</th>'
-            + '</tr></thead><tbody>' + rows + '</tbody></table>';
-    } catch (e) { console.warn('loadEvalRuns failed:', e); }
-}
-
-async function evalStart() {
-    const sel = document.getElementById('eval-model-select');
-    const state = document.getElementById('eval-run-state');
-    const btn = document.getElementById('eval-run-btn');
-    if (!sel || !sel.value) return;
-    btn.disabled = true;
-    if (state) state.textContent = '启动中…';
-    try {
-        const resp = await authFetch('/dashboard/api/eval/run', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: sel.value }),
-        });
-        if (resp.status === 409) {
-            if (state) state.textContent = '该模型评测进行中，稍候刷新';
-        } else if (resp.ok) {
-            if (state) state.textContent = '已启动（约 2-5 分钟），完成后列表自动刷新';
-            loadEvalRuns();
-        } else {
-            const err = await resp.json().catch(() => ({}));
-            if (state) state.textContent = '启动失败: ' + (err.detail || resp.status);
-        }
-    } catch (e) {
-        if (state) state.textContent = '启动失败: ' + e;
-    } finally {
-        btn.disabled = false;
-    }
-}
-
 // ===== 评测 P3: 使用数据回流修正 (2026-12-04) =====
 async function loadEvalUsageSuggestions() {
     const container = document.getElementById('eval-usage-list');
@@ -3838,9 +3738,9 @@ const PAGE_ROUTES = {
     channels: { title: '渠道', ms: 30000, loaders: [loadChannelsCard], once: [loadUnpricedCard, loadPricesCard, loadRegistryModelsCard, loadRegistryGroupsCard] },
     intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadPromotionReviewsCard, loadPendingReviewCard, loadPriceSuggestionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
     ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
-    // eval: 评测是低频人工动作, 列表 20s 轮询 (跑一轮约 2-5 分钟, 跑完自动出现);
-    // 模型下拉与题库版本只在进页时加载 (配置类数据)。
-    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns, loadEvalUsageSuggestions, loadAgentEval], once: [loadEvalModels] },
+    // eval: 评测页 = P3 用量回流 + Agent 边界评测 (静态题库评测已下线 V6.24)。
+    // 列表 20s 轮询; 候选模型每次随列表刷新 (成本闸门会随渠道状态变化)。
+    eval:     { title: '评测', ms: 20000, loaders: [loadEvalUsageSuggestions, loadAgentEval] },
 };
 
 let _currentPage = null;

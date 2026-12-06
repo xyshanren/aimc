@@ -4664,85 +4664,11 @@ async def list_cooldown_events(
 
 
 # ============================================================================
-# 模型评测 (P1, 2026-12-04) — 题库跑分 → 定级建议
-# 入口: GET /api/eval/models (可选被测模型) / POST /api/eval/run (触发一轮)
-#    POST 是 fire-and-forget (asyncio.create_task), 结果轮询 /api/eval/runs;
-# 定级建议只写评测表, 不自动改组 — 入组走人工确认 (P2 再考虑"一键预填")。
+# 评测 (V6.24, 2026-12-06) — 静态题库评测已下线
+# 单轮知识/代码问答对现代模型已无区分度, Agent 行为评测更有意义 (用户拍板)。
+# 保留: P3 用量回流建议 (usage_feedback) + Agent 边界评测 (agent_runner)。
+# 历史 model_eval_runs/model_eval_question_results 表数据保留作审计, 不再产生新 run。
 # ============================================================================
-
-# 同模型并发评测互斥 (评测是突发流量, 双开纯浪费且打爆上游)
-_EVAL_RUNNING: set[str] = set()
-
-
-async def _run_eval_task(model: str, triggered_by: str) -> None:
-    """后台跑一轮评测并落库 (独立 session, 失败只记日志不炸请求)."""
-    from evaluation.report import save_run
-    from evaluation.runner import run_evaluation
-    try:
-        result = await run_evaluation(model)
-        await save_run(result, triggered_by=triggered_by)
-    except Exception:
-        logger.exception("评测任务失败: model=%s", model)
-    finally:
-        _EVAL_RUNNING.discard(model)
-
-
-async def _latest_eval(model: str) -> Optional[dict]:
-    from evaluation.report import list_runs
-    rows = await list_runs(limit=1, model=model)
-    if not rows:
-        return None
-    r = rows[0]
-    return {"run_id": r["id"], "total": r["total_score"], "tier": r["tier"],
-            "created_at": r["created_at"]}
-
-
-# V6.23c: 可评测模型 = registry active + 有价行 + 可对话 chat 模型
-# 背景 (2026-12-05): get_available_models() 返回全部价行模型 (~169 个),
-# 含大量非 chat 型 (embedding/reranker/image-generation/ocr/audio/纯视觉
-# captioner/lora 等), 淹没评测下拉。评测题库是 5 维对话题, 只对 chat 模型
-# 有意义。筛选: ① registry active (排除孤立价行/退役) ② modality 支持对话
-# (text/multimodal/vision) ③ 模型名排除明确非 chat 类型。
-_NON_CHAT_MODEL_HINTS = (
-    "embedding", "reranker", "image", "ocr", "tts", "asr", "audio",
-    "speech", "video", "i2v", "t2v", "omni", "captioner", "lora", "vl-embed",
-    "moss", "funaudio", "cosyvoice", "kolors", "wan-", "teleai",
-)
-_NON_CHAT_MODALITY = {"embedding", "image_generation", "ocr", "audio"}
-
-
-@router.get("/api/eval/models")
-async def eval_models():
-    """可评测模型列表: registry active + 有价行 + 可对话 chat 模型."""
-    from evaluation.question_bank import BANK_VERSION, QUESTIONS
-    from gateway.router import route_engine
-    await route_engine._auto_refresh_if_stale()
-    available = set(route_engine.get_available_models())
-
-    def _is_chat(model_id: str, reg) -> bool:
-        if reg is None:
-            return False  # 孤立价行模型 (不在 registry) 无元信息, 不评测
-        if getattr(reg, "status", None) != "active":
-            return False
-        modality = getattr(reg, "modality", None) or "text"
-        if modality in _NON_CHAT_MODALITY:
-            return False
-        low = model_id.lower()
-        return not any(h in low for h in _NON_CHAT_MODEL_HINTS)
-
-    items = []
-    for m in sorted(available):
-        reg = route_engine._registry_cache.get(m)
-        if not _is_chat(m, reg):
-            continue
-        items.append({
-            "model": m,
-            "modality": reg.modality if reg else None,
-            "tier": reg.tier if reg else None,
-            "evaluated_latest": await _latest_eval(m),
-        })
-    return {"count": len(items), "items": items,
-            "bank_version": BANK_VERSION, "question_count": len(QUESTIONS)}
 
 
 async def _run_usage_feedback_task() -> None:
@@ -4791,82 +4717,6 @@ async def eval_usage_suggestions_run():
     """手动触发一轮 P3 用量回流建议 (fire-and-forget; 每周一 09:10 另有定时任务)."""
     asyncio.create_task(_run_usage_feedback_task())
     return {"status": "started"}
-
-
-@router.get("/api/eval/runs/{run_id}/group-plan")
-async def eval_run_group_plan(
-    run_id: int,
-    group: Optional[str] = None,
-    tier: Optional[str] = None,
-):
-    """P2 预检: 评测定级 → 入组预填值 + 检查清单 (只读, 不写库)."""
-    from evaluation.group_apply import PlanError, build_plan
-    async with async_session_factory() as session:
-        try:
-            return await build_plan(session, run_id, group=group, tier=tier)
-        except PlanError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-
-
-@router.post("/api/eval/runs/{run_id}/group-apply")
-async def eval_run_group_apply(run_id: int, body: dict):
-    """P2 人工确认后入组 (改 tier 可选) + 刷路由缓存.
-
-    body: {group?, tier?, priority?, activate_registry?}
-    前端必须先调 group-plan 展示预检, 由人点确认才 POST。
-    """
-    from evaluation.group_apply import PlanError, apply_plan
-    async with async_session_factory() as session:
-        try:
-            return await apply_plan(
-                session, run_id,
-                group=body.get("group") or None,
-                tier=body.get("tier") or None,
-                priority=int(body["priority"]) if body.get("priority") is not None else None,
-                activate_registry=bool(body.get("activate_registry")),
-            )
-        except PlanError as e:
-            raise HTTPException(status_code=400, detail=str(e))
-
-
-@router.get("/api/eval/runs")
-async def eval_runs(
-    model: Optional[str] = Query(None, description="按模型过滤"),
-    limit: int = Query(50, ge=1, le=200),
-):
-    """最近评测轮次列表."""
-    from evaluation.report import list_runs
-    rows = await list_runs(limit=limit, model=model)
-    return {"count": len(rows), "items": rows}
-
-
-@router.get("/api/eval/runs/{run_id}")
-async def eval_run_detail(run_id: int):
-    """单次评测详情 (汇总 + 单题明细)."""
-    from evaluation.report import get_run
-    data = await get_run(run_id)
-    if data is None:
-        raise HTTPException(status_code=404, detail=f"Eval run {run_id} not found")
-    return data
-
-
-@router.post("/api/eval/run")
-async def eval_run_start(body: dict):
-    """触发一轮评测 (fire-and-forget). 同模型并发跑会 409."""
-    from gateway.router import route_engine
-    model = str(body.get("model") or "").strip()
-    if not model:
-        raise HTTPException(status_code=422, detail="缺少 model 字段")
-    await route_engine._auto_refresh_if_stale()
-    available = set(route_engine.get_available_models())
-    if model not in available:
-        raise HTTPException(status_code=404,
-                            detail=f"模型 {model!r} 无可用渠道, 不可评测")
-    if model in _EVAL_RUNNING:
-        raise HTTPException(status_code=409, detail=f"模型 {model!r} 评测进行中")
-    _EVAL_RUNNING.add(model)
-    asyncio.create_task(_run_eval_task(model, triggered_by="dashboard"))
-    return {"status": "started", "model": model}
 
 
 # ============================================================ Agent 边界评测 (V6.23n POC v1)
