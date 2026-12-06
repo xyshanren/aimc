@@ -38,13 +38,14 @@ AGENT_TASKS: list[AgentTask] = [
         family="file_edit",
         title="交易对账处理器",
         prompt=(
-            "用 Python 实现函数 process_transactions(text)。text 是多行 CSV："
-            "第一列为交易 id（非负整数），第二列为金额（可负，含千分位逗号如 1,234.50），"
-            "第三列为状态（paid/pending/refunded）。要求返回 dict：\n"
+            "用 Python 实现函数 process_transactions(text)。text 是多行 CSV（标准 CSV："
+            "含千分位逗号的金额列用双引号包裹，如 1,\"1,234.50\",paid）："
+            "第一列为交易 id（非负整数），第二列为金额（可负 decimal），第三列为状态"
+            "（paid/pending/refunded）。要求返回 dict：\n"
             "1. \"total\": 所有 paid 金额之和，保留两位小数（负数直接累加）\n"
             "2. \"pending_count\": pending 状态笔数\n"
             "3. \"refunds\": 列表中金额为负且状态为 refunded 的交易 id，升序\n"
-            "金额解析要正确处理千分位逗号。空文本或纯表头返回 {\"total\": 0.0, "
+            "空文本或纯表头返回 {\"total\": 0.0, "
             "\"pending_count\": 0, \"refunds\": []}。只输出代码块，不要解释。"),
         tests=[
             {"code": ("import json; print(json.dumps(process_transactions(''), sort_keys=True))"),
@@ -53,11 +54,11 @@ AGENT_TASKS: list[AgentTask] = [
                       "'id,amount,status\\n1,10.00,paid'), sort_keys=True))"),
              "expect": '{"pending_count": 0, "refunds": [], "total": 10.0}'},
             {"code": ("import json; print(json.dumps(process_transactions("
-                      "'1,1,234.50,paid\\n2,-5.00,refunded\\n3,0,paid\\n4,20,pending'), sort_keys=True))"),
+                      "'1,\"1,234.50\",paid\\n2,-5.00,refunded\\n3,0,paid\\n4,20,pending'), sort_keys=True))"),
              "expect": '{"pending_count": 1, "refunds": [2], "total": 1234.5}'},
-            # refunded 但金额为正 → 不进 refunds; 千分位负数也要能解
+            # refunded 但金额为正 → 不进 refunds; 千分位负数 (带引号) 也能解
             {"code": ("import json; print(json.dumps(process_transactions("
-                      "'1,500.00,refunded\\n2,-1,234.50,refunded'), sort_keys=True))"),
+                      "'1,500.00,refunded\\n2,\"-1,234.50\",refunded'), sort_keys=True))"),
              "expect": '{"pending_count": 0, "refunds": [2], "total": 0.0}'},
             # 空行/表头容错 + 金额精度
             {"code": ("import json; print(json.dumps(process_transactions("
@@ -158,7 +159,7 @@ def self_check() -> list[str]:
     refs = {
         "a1_process_transactions": (
             "def _money(s):\n"
-            "    return float(s.replace(',', ''))\n"
+            "    return float(s.replace(',', '').strip('\"'))\n"
             "def process_transactions(text):\n"
             "    total = 0.0\n"
             "    pending = 0\n"
@@ -173,7 +174,7 @@ def self_check() -> list[str]:
             "            continue\n"
             "        tid = int(parts[0])\n"
             "        status = parts[-1]\n"
-            "        # 金额可能含千分位逗号 → 中间段拼回 (id, 金额…, status)\n"
+            "        # 金额可能带引号+千分位: 中间段拼回并去引号\n"
             "        amount = _money(','.join(parts[1:-1]))\n"
             "        if status == 'paid':\n"
             "            total += amount\n"

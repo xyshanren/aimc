@@ -108,7 +108,7 @@ def test_agent_task_antipatterns_caught():
             "        if not ln: continue\n"
             "        parts = ln.split(',')\n"
             "        if len(parts) < 3: continue\n"
-            "        amount = float(parts[1].replace(',', ''))\n"  # 千分位跨字段错
+            "        amount = float(parts[1].replace(',', '').strip('\"'))\n"  # 只取第二段 → 千分位跨字段错
             "        tid = int(parts[0]); status = parts[-1]\n"
             "        if status == 'paid': total += amount\n"
             "        elif status == 'pending': pending += 1\n"
@@ -160,7 +160,7 @@ def test_run_agent_eval_sampling(monkeypatch):
 
     refs = {
         "a1_process_transactions": (
-            "def _money(s):\n    return float(s.replace(',', ''))\n"
+            "def _money(s):\n    return float(s.replace(',', '').strip('\"'))\n"
             "def process_transactions(text):\n"
             "    total = 0.0; pending = 0; refunds = []\n"
             "    lines = [ln.strip() for ln in text.splitlines()]\n"

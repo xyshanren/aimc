@@ -49,6 +49,10 @@ ALLOWED_IMPORTS = frozenset({
     "bisect", "decimal", "fractions", "statistics", "random", "string",
     "re", "json", "datetime", "typing", "dataclasses", "copy", "operator",
     "enum", "abc", "contextlib", "types", "numbers", "array", "queue",
+    # V6.23n.2 (2026-12-06): csv/io — agent 评测任务 a1 交易对账的题面就是 CSV,
+    # 旗舰模型的自然解法就是 csv 模块 (生产实证 m4 输出被"禁止 import: csv"误杀)。
+    # csv 只有解析器 (无文件/网络原语), io.StringIO 纯内存, 安全。
+    "csv", "io",
 })
 
 # 禁止的内建名 (反射逃逸 / IO / 动态执行)
