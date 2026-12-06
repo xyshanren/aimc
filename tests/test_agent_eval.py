@@ -1,0 +1,266 @@
+"""Agent 边界评测 (V6.23n POC) 测试
+
+覆盖:
+1. agent_eligible_models 成本闸门: 只放行 registry active + T0/T1 + 订阅/免费渠道
+   (T1 按量-only 拒绝 / T2 拒绝 / inactive 拒绝)
+2. 任务集自检: 参考解沙箱满分 + 反例被测试抓住 (确定性判定不虚)
+3. agent_runner 采样执行: 参考解 3 次采样全过 → score 1.0; 错误实现 → 降分
+   (persist 层走 mock, 不碰真库)
+
+跑法: python -m pytest tests/test_agent_eval.py -q
+"""
+
+import asyncio
+import sys
+import types
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+
+def _install_mock_config():
+    class _MockSettings:
+        aimc_master_key = "0" * 64
+        request_timeout = 30
+        db_url = "sqlite+aiosqlite:///:memory:"
+        db_path = "./data/aimc.db"
+
+    sys.modules.setdefault("config", types.ModuleType("config"))
+    sys.modules["config"].settings = _MockSettings()
+
+
+_install_mock_config()
+
+
+# ============================================================ 成本闸门
+
+class _GateRouter:
+    """registry cache + mock select_channel:
+    - t0_sub:   T0 active, 有订阅渠道 → 应入选
+    - t1_pay:   T1 active, 只有按量渠道 → 应拒绝 (成本闸门)
+    - t2_free:  T2 active, 有免费渠道 → 应拒绝 (档位不够)
+    - t0_dead:  T0 inactive → 应拒绝
+    """
+
+    def __init__(self):
+        self._registry_cache = {
+            "t0_sub": types.SimpleNamespace(model_id="t0_sub", status="active", tier="T0"),
+            "t1_pay": types.SimpleNamespace(model_id="t1_pay", status="active", tier="T1"),
+            "t2_free": types.SimpleNamespace(model_id="t2_free", status="active", tier="T2"),
+            "t0_dead": types.SimpleNamespace(model_id="t0_dead", status="inactive", tier="T0"),
+        }
+        self.calls = []
+
+    async def _auto_refresh_if_stale(self):
+        return False
+
+    def select_channel(self, model, messages=None, *a, **k):
+        self.calls.append({"model": model, "billing_priority": k.get("billing_priority")})
+        if model == "t0_sub":
+            return {"name": "glm_bigmodel", "_channel_model": "t0_sub-upstream"}
+        return None  # t1_pay 的按量渠道不返回 → 闸门拦截
+
+
+def test_agent_eligible_models_gate(monkeypatch):
+    """只放行 T0/T1 + 订阅/免费渠道; 按量-only/T2/inactive 全部拒绝."""
+    import gateway.router as router_mod
+    from evaluation import agent_runner
+
+    fake = _GateRouter()
+    monkeypatch.setattr(router_mod, "route_engine", fake)
+
+    items = asyncio.run(agent_runner.agent_eligible_models())
+    assert [d["model"] for d in items] == ["t0_sub"], \
+        f"应只放行 t0_sub, 实际 {[d['model'] for d in items]}"
+    assert items[0]["channel_name"] == "glm_bigmodel"
+    # 闸门必须用订阅/免费档位去选渠道 (成本闸门核心)
+    assert all(c["billing_priority"] == ["subscription", "free"] for c in fake.calls)
+
+
+# ============================================================ 任务集自检
+
+def test_agent_tasks_self_check():
+    """参考解沙箱满分 + 反例可抓 (确定性判定不虚) — 设计题惯例."""
+    from evaluation.agent_tasks import self_check
+
+    msgs = self_check()
+    assert msgs, "自检应有输出"
+    bad = [m for m in msgs if not m.startswith("✓")]
+    assert not bad, "参考解未满分:\n" + "\n".join(bad)
+
+
+def test_agent_task_antipatterns_caught():
+    """三任务各注入典型错误实现, 必须被确定性 tests 抓住 (< 1.0)."""
+    from evaluation.agent_tasks import AGENT_TASKS
+    from evaluation.sandbox import evaluate_solution
+
+    antis = {
+        "a1_process_transactions": (
+            "def process_transactions(text):\n"
+            "    total = 0.0; pending = 0; refunds = []\n"
+            "    for ln in text.splitlines():\n"
+            "        if not ln: continue\n"
+            "        parts = ln.split(',')\n"
+            "        if len(parts) < 3: continue\n"
+            "        amount = float(parts[1].replace(',', ''))\n"  # 千分位跨字段错
+            "        tid = int(parts[0]); status = parts[-1]\n"
+            "        if status == 'paid': total += amount\n"
+            "        elif status == 'pending': pending += 1\n"
+            "        elif status == 'refunded' and amount < 0: refunds.append(tid)\n"
+            "    return {'total': round(total, 2), 'pending_count': pending,"
+            " 'refunds': sorted(refunds)}\n"),
+        "a2_log_pipeline": (
+            "import json, math\n"
+            "def analyze_jsonl(text):\n"
+            "    by_service = {}; lats = []\n"
+            "    for ln in text.splitlines():\n"
+            "        try: obj = json.loads(ln)\n"
+            "        except Exception: continue\n"
+            "        if obj.get('level') == 'error':\n"
+            "            by_service[obj.get('svc')] = by_service.get(obj.get('svc'), 0) + 1\n"
+            "        else:\n"
+            "            lats.append(obj.get('latency_ms', 0))  # 缺失当 0 → 错\n"
+            "    xs = sorted(lats)\n"
+            "    p95 = xs[min(len(xs) - 1, math.ceil(len(xs) * 0.95) - 1)] if lats else None\n"
+            "    best = max(by_service.values()) if by_service else 0\n"
+            "    busiest = min((k for k, v in by_service.items() if v == best))"
+            " if by_service else ''\n"
+            "    return {'by_service': dict(sorted(by_service.items())), 'p95_ms': p95,"
+            " 'busiest': busiest}\n"),
+        "a3_mini_shell": (
+            "def run_shell(commands):\n"
+            "    reg = 0; out = []\n"
+            "    for c in commands:\n"
+            "        p = c.split()\n"
+            "        if p[0] == 'toggle': reg = 0 if reg % 2 == 0 else 1  # 反了\n"
+            "        elif p[0] == 'push': out.append(str(reg))\n"
+            "    return out\n"),
+    }
+    for task in AGENT_TASKS:
+        res = evaluate_solution("```python\n" + antis[task.id] + "```", task.tests)
+        assert res["score"] < 1.0, f"{task.id} 应抓错误实现, 却满分 {res}"
+
+
+# ============================================================ 采样执行 (mock 上游 + 不碰真库)
+
+class _MockPersist:
+    inserted: list = []
+
+
+def test_run_agent_eval_sampling(monkeypatch):
+    """参考解 3 采样全过 → score 1.0; 渠道选择必须用订阅/免费档位."""
+    import evaluation.runner as er_mod
+    from evaluation import agent_runner
+
+    refs = {
+        "a1_process_transactions": (
+            "def _money(s):\n    return float(s.replace(',', ''))\n"
+            "def process_transactions(text):\n"
+            "    total = 0.0; pending = 0; refunds = []\n"
+            "    lines = [ln.strip() for ln in text.splitlines()]\n"
+            "    lines = lines[1:] if lines and not lines[0][0].isdigit() else lines\n"
+            "    for ln in lines:\n"
+            "        if not ln: continue\n"
+            "        parts = ln.split(',')\n"
+            "        if len(parts) < 3 or not parts[0].isdigit(): continue\n"
+            "        tid = int(parts[0]); status = parts[-1]\n"
+            "        amount = _money(','.join(parts[1:-1]))\n"
+            "        if status == 'paid': total += amount\n"
+            "        elif status == 'pending': pending += 1\n"
+            "        elif status == 'refunded' and amount < 0: refunds.append(tid)\n"
+            "    return {'total': round(total, 2), 'pending_count': pending,"
+            " 'refunds': sorted(refunds)}\n"),
+        "a2_log_pipeline": (
+            "import json, math\n"
+            "def analyze_jsonl(text):\n"
+            "    by_service = {}; lats = []; err_counts = {}\n"
+            "    for ln in text.splitlines():\n"
+            "        ln = ln.strip()\n"
+            "        if not ln: continue\n"
+            "        try: obj = json.loads(ln)\n"
+            "        except json.JSONDecodeError: continue\n"
+            "        svc = obj.get('svc') or '?'\n"
+            "        if obj.get('level') == 'error':\n"
+            "            err_counts[svc] = err_counts.get(svc, 0) + 1\n"
+            "        else:\n"
+            "            lat = obj.get('latency_ms')\n"
+            "            if isinstance(lat, (int, float)): lats.append(lat)\n"
+            "    p95 = None\n"
+            "    if lats:\n"
+            "        xs = sorted(lats)\n"
+            "        idx = min(len(xs) - 1, math.ceil(len(xs) * 0.95) - 1)\n"
+            "        p95 = xs[idx]\n"
+            "    busiest = ''\n"
+            "    if err_counts:\n"
+            "        best = max(err_counts.values())\n"
+            "        busiest = min((k for k, v in err_counts.items() if v == best))\n"
+            "    return {'by_service': dict(sorted(err_counts.items())), 'p95_ms': p95,"
+            " 'busiest': busiest}\n"),
+        "a3_mini_shell": (
+            "def run_shell(commands):\n"
+            "    reg = 0; out = []\n"
+            "    for c in commands:\n"
+            "        parts = c.split()\n"
+            "        if not parts: continue\n"
+            "        op = parts[0]\n"
+            "        if op == 'set' and len(parts) > 1: reg = int(parts[1])\n"
+            "        elif op == 'add' and len(parts) > 1: reg += int(parts[1])\n"
+            "        elif op == 'toggle': reg = 1 if reg % 2 == 0 else 0\n"
+            "        elif op == 'push': out.append(str(reg))\n"
+            "        elif op == 'cmp' and len(parts) > 1:\n"
+            "            n = int(parts[1])\n"
+            "            out.append('gt' if reg > n else ('lt' if reg < n else 'eq'))\n"
+            "    return out\n"),
+    }
+
+    calls = {"n": 0, "priorities": []}
+
+    async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        prompt = messages[0]["content"]
+        # 按 prompt 特征匹配参考解
+        if "process_transactions" in prompt:
+            code = refs["a1_process_transactions"]
+        elif "analyze_jsonl" in prompt:
+            code = refs["a2_log_pipeline"]
+        else:
+            code = refs["a3_mini_shell"]
+        return {"content": "```python\n" + code + "```",
+                "prompt_tokens": 10, "completion_tokens": 5}, None
+
+    monkeypatch.setattr(er_mod, "_call_upstream", _fake_upstream)
+    monkeypatch.setattr(er_mod, "_validate_target", lambda url: True)
+
+    insert_hits = []
+    orig_insert = agent_runner._insert
+
+    async def _fake_insert(run):
+        insert_hits.append(run)
+        return 1
+
+    monkeypatch.setattr(agent_runner, "_insert", _fake_insert)
+
+    class _Router:
+        async def _auto_refresh_if_stale(self):
+            return False
+
+        def select_channel(self, model, messages=None, *a, **k):
+            calls["priorities"].append(k.get("billing_priority"))
+            return {"name": "glm_bigmodel", "base_url": "https://x/v1",
+                    "api_key": "k", "_channel_model": "up"}
+
+    import gateway.router as router_mod
+    monkeypatch.setattr(router_mod, "route_engine", _Router())
+
+    n = asyncio.run(agent_runner.run_agent_eval("t0_sub", samples=3))
+    assert n == 3, "3 个任务各 1 行"
+    assert all(r.passed == 3 and r.score == 1.0 for r in insert_hits), \
+        f"参考解应 3/3 全过: {[(r.task_id, r.passed) for r in insert_hits]}"
+    assert all(p == ["subscription", "free"] for p in calls["priorities"]), \
+        "agent 评测渠道必须收敛到订阅/免费档"
+
+
+if __name__ == "__main__":
+    import pytest
+    raise SystemExit(pytest.main([__file__, "-q"]))

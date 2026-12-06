@@ -1233,3 +1233,31 @@ class ModelEvalQuestionResult(Base):
     __table_args__ = (
         UniqueConstraint("run_id", "question_id", name="uq_evalq_run_question"),
     )
+
+
+class AgentEvalRun(Base):
+    """Agent 边界评测执行 (POC v1, V6.23n 2026-12-06)
+
+    定位: T0/T1 边界裁决用 (docs/dev/agent-eval-poc.md), 按需手动触发, 只对
+    T0/T1 且有订阅/免费渠道的模型开放 (成本闸门)。单回合交付任务 + 沙箱确定性
+    判定; 每行 = 一个模型对一个任务的一次评测 (含 N 采样, passed=N 中通过数)。
+    新表走 Base.metadata.create_all 自动建, 无需迁移脚本。
+    """
+    __tablename__ = "agent_eval_runs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model = Column(Text, nullable=False, comment="被测模型 model_id")
+    task_id = Column(Text, nullable=False, comment="agent 任务 id (evaluation/agent_tasks.py)")
+    suite_version = Column(Text, nullable=False, comment="任务集版本")
+    status = Column(Text, nullable=False, default="completed",
+                    comment="completed / channel_error / running")
+    samples = Column(Integer, nullable=False, default=3, comment="采样次数")
+    passed = Column(Integer, nullable=False, default=0, comment="通过的采样数")
+    score = Column(Float, nullable=True, comment="passed/samples (任务通过率)")
+    detail = Column(Text, nullable=True, comment="首个失败样例摘要")
+    channel_name = Column(Text, nullable=True, comment="所用渠道")
+    upstream_model = Column(Text, nullable=True, comment="上游实际模型名")
+    channel_error = Column(Text, nullable=True, comment="无渠道/全程失败原因")
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (Index("ix_agent_eval_model_time", "model", "created_at"),)

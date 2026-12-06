@@ -3415,6 +3415,76 @@ async function evalUsageRun() {
     }
 }
 
+// ===== 评测 V6.23n: 边界 Agent 评测 (POC — 只对 T0/T1 + 订阅/免费渠道模型开放) =====
+async function loadAgentEval() {
+    const runsEl = document.getElementById('agent-eval-runs-list');
+    const sel = document.getElementById('agent-eval-model-select');
+    const btn = document.getElementById('agent-eval-run-btn');
+    let models = [];
+    try {
+        const resp = await authFetch('/dashboard/api/eval/agent-models');
+        if (resp.ok) models = (await resp.json()).items || [];
+    } catch (e) { console.warn('agent models failed:', e); }
+    if (sel) {
+        if (models.length) {
+            const cur = sel.value;
+            sel.innerHTML = '<option value="">' + models.length + ' 个候选 (T0/T1 + 订阅/免费渠道)</option>'
+                + models.map(m => '<option value="' + esc(m.model) + '">' + esc(m.model)
+                    + ' (' + esc(m.tier) + ' · ' + esc(m.channel_name) + ')</option>').join('');
+            sel.value = cur;
+            if (btn) btn.disabled = false;
+        } else {
+            sel.innerHTML = '<option value="">无候选 (需 T0/T1 且有订阅/免费渠道)</option>';
+            if (btn) btn.disabled = true;
+        }
+    }
+    if (!runsEl) return;
+    try {
+        const resp = await authFetch('/dashboard/api/eval/agent-runs');
+        if (!resp.ok) return;
+        const items = (await resp.json()).items || [];
+        if (!items.length) {
+            runsEl.innerHTML = '<p class="loading">暂无 Agent 评测 — 选候选模型点「开始」</p>';
+            return;
+        }
+        const rows = items.map(r => '<tr>'
+            + '<td><b>' + esc(r.model) + '</b></td>'
+            + '<td>' + Math.round((r.score || 0) * 100) + '% (' + r.passed + '/' + r.samples + ')</td>'
+            + '<td>' + r.tasks + ' 任务</td>'
+            + '<td><span class="text-muted">' + esc(r.suite || '—') + '</span></td>'
+            + '<td class="text-muted">' + (r.last_at || '').replace('T', ' ').slice(0, 19) + '</td>'
+            + '</tr>').join('');
+        runsEl.innerHTML = '<table class="table"><thead><tr><th>模型</th><th>通过率</th>'
+            + '<th>任务</th><th>任务集</th><th>时间</th></tr></thead><tbody>' + rows + '</tbody></table>';
+    } catch (e) { console.warn('agent runs failed:', e); }
+}
+
+async function agentEvalStart() {
+    const sel = document.getElementById('agent-eval-model-select');
+    const state = document.getElementById('agent-eval-state');
+    const btn = document.getElementById('agent-eval-run-btn');
+    if (!sel || !sel.value) return;
+    btn.disabled = true;
+    if (state) state.textContent = '启动中…';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/agent-run', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({model: sel.value}),
+        });
+        if (resp.ok) {
+            if (state) state.textContent = '已启动（约 1-3 分钟），完成后列表自动刷新';
+            setTimeout(loadAgentEval, 6000);
+        } else {
+            const err = await resp.json().catch(() => ({}));
+            if (state) state.textContent = '启动失败: ' + (err.detail || resp.status);
+            btn.disabled = false;
+        }
+    } catch (e) {
+        if (state) state.textContent = '启动失败: ' + e;
+        btn.disabled = false;
+    }
+}
+
 // ===== 评测 P2: 按建议入组 (预检 + 人工确认) =====
 async function evalOpenGroupPlan(runId) {
     const box = document.getElementById('eval-group-plan');
@@ -3770,7 +3840,7 @@ const PAGE_ROUTES = {
     ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测是低频人工动作, 列表 20s 轮询 (跑一轮约 2-5 分钟, 跑完自动出现);
     // 模型下拉与题库版本只在进页时加载 (配置类数据)。
-    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns, loadEvalUsageSuggestions], once: [loadEvalModels] },
+    eval:     { title: '评测', ms: 20000, loaders: [loadEvalRuns, loadEvalUsageSuggestions, loadAgentEval], once: [loadEvalModels] },
 };
 
 let _currentPage = null;

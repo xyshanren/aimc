@@ -557,6 +557,26 @@
                     </div>
                 </div>
             </div>
+
+            <div class="card">
+                <div class="card-title">
+                    <span class="card-title-main">边界 Agent 评测 <span class="card-title-sub">V6.23n POC — 只对 T0/T1 且有订阅/免费渠道的模型开放（成本闸门）</span></span>
+                </div>
+                <div class="card-body">
+                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                        <select id="agent-eval-model-select" class="select" style="max-width:280px;"><option value="">— 加载候选…</option></select>
+                        <button class="btn" id="agent-eval-run-btn" onclick="agentEvalStart()" disabled>开始 Agent 评测</button>
+                        <span id="agent-eval-state" class="meta"></span>
+                    </div>
+                    <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">
+                        单回合交付 + 沙箱确定性判定 × 3 采样；任务：交易对账 / 嵌套日志管线 / 迷你命令解释器。
+                        用于 T0/T1 边界裁决（如新旗舰 vs m4），按需手动触发。
+                    </div>
+                    <div class="card-body scroll-y-420" id="agent-eval-runs-list" style="padding-left:0;padding-right:0;">
+                        <div class="loading">加载中…</div>
+                    </div>
+                </div>
+            </div>
         </section>
 
     </main>

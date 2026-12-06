@@ -4867,3 +4867,52 @@ async def eval_run_start(body: dict):
     _EVAL_RUNNING.add(model)
     asyncio.create_task(_run_eval_task(model, triggered_by="dashboard"))
     return {"status": "started", "model": model}
+
+
+# ============================================================ Agent 边界评测 (V6.23n POC v1)
+# 只对 T0/T1 且有订阅/免费渠道的模型开放 (成本闸门, 用户拍板 2026-12-06).
+_AGENT_RUNNING: set[str] = set()
+
+
+async def _run_agent_eval_task(model: str) -> None:
+    from evaluation.agent_runner import run_agent_eval
+    try:
+        await run_agent_eval(model)
+    except Exception:
+        logger.exception("agent 评测任务失败: model=%s", model)
+    finally:
+        _AGENT_RUNNING.discard(model)
+
+
+@router.get("/api/eval/agent-models")
+async def eval_agent_models():
+    """可跑 agent 评测的候选: T0/T1 + 订阅/免费渠道 (成本闸门)."""
+    from evaluation.agent_runner import agent_eligible_models
+    items = await agent_eligible_models()
+    return {"count": len(items), "items": items}
+
+
+@router.get("/api/eval/agent-runs")
+async def eval_agent_runs(limit: int = Query(50, ge=1, le=200)):
+    """最近 agent 评测 (按模型聚合)."""
+    from evaluation.agent_runner import latest_agent_runs
+    return {"count": 0, "items": await latest_agent_runs(limit=limit)}
+
+
+@router.post("/api/eval/agent-run")
+async def eval_agent_run_start(body: dict):
+    """触发一轮 agent 评测 (fire-and-forget). 校验候选资格 (T0/T1 + 订阅/免费渠道)."""
+    from evaluation.agent_runner import agent_eligible_models
+    model = str(body.get("model") or "").strip()
+    if not model:
+        raise HTTPException(status_code=422, detail="缺少 model 字段")
+    eligible = {d["model"] for d in await agent_eligible_models()}
+    if model not in eligible:
+        raise HTTPException(
+            status_code=403,
+            detail=f"模型 {model!r} 不在 agent 评测范围 (需 T0/T1 且有订阅/免费渠道; 成本闸门)")
+    if model in _AGENT_RUNNING:
+        raise HTTPException(status_code=409, detail=f"模型 {model!r} agent 评测进行中")
+    _AGENT_RUNNING.add(model)
+    asyncio.create_task(_run_agent_eval_task(model))
+    return {"status": "started", "model": model}
