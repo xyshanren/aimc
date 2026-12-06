@@ -35,7 +35,9 @@ from evaluation.question_bank import BANK_VERSION, QUESTIONS, Question
 from evaluation.scoring import (
     QuestionResult,
     TierSuggestion,
+    coverage,
     dimension_scores,
+    effective_score,
     suggest_tier,
     total_score,
 )
@@ -68,10 +70,16 @@ class EvalResult:
         error_rate = (self.errors / n) if n else None
         sugg = suggest_tier(total, dims, model_modality=self.model_modality,
                             error_rate=error_rate)
+        # V6.23m: 实得分 (errored 按 0) + 覆盖率 — 诚实视图, 让"供给失败抬分"
+        # 可见 (qwen3.5-4b: 能力 0.9647 但实得 ~0.70, text 模态覆盖 27/33)。
+        eff = effective_score(self.results)
+        cov = coverage(self.results)
         return {
             "model": self.model,
             "bank_version": self.bank_version,
             "total": total,
+            "effective_total": eff,
+            "coverage": cov,
             "dimension_scores": dims,
             "tier": sugg.tier,
             "group": sugg.group,

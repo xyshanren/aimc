@@ -70,6 +70,49 @@ def total_score(dim_scores: dict[str, float],
     return round(sum(w * s for w, s in pairs) / w_sum, 4)
 
 
+def effective_score(results: Iterable[QuestionResult]) -> Optional[float]:
+    """实得分 (V6.23m): **errored 题按 0 计**, skipped 排除 — 渠道供给不稳定
+    也照实扣分, 横向比较才公平 (能力分排除失败题, 实得分把失败算进去)。
+
+    与 total_score 同构 (题权重 → 维度权重归一), 唯一差异: errored 不再跳过,
+    而是以 0 分计入维度分母。某维度全部 errored → 该维 0 分 (仍参与加权)。
+
+    应用: 评测页展示 "能力分 X · 实得 Y" — qwen3.5-4b 案例 = 能力 0.9647
+    (7 题供给失败被排除) vs 实得 ~0.70 (7 题按 0 计)。定级仍用能力分 +
+    错误率惩罚双轨 (能力语义), 实得分负责"诚实视图"。
+    """
+    dims: dict[str, list[tuple[float, float]]] = {}
+    for r in results:
+        if r.skipped:
+            continue
+        dims.setdefault(r.question.dimension, []).append(
+            (0.0 if r.errored else r.score, r.question.weight))
+    pairs: list[tuple[float, float]] = []
+    for dim, items in dims.items():
+        w_sum = sum(w for _, w in items)
+        if w_sum <= 0:
+            continue
+        pairs.append((DIMENSION_BY_KEY[dim].weight,
+                      sum(s * w for s, w in items) / w_sum))
+    w_sum = sum(w for w, _ in pairs)
+    if not pairs or w_sum <= 0:
+        return None
+    return round(sum(w * s for w, s in pairs) / w_sum, 4)
+
+
+def coverage(results: Iterable[QuestionResult]) -> Optional[float]:
+    """覆盖率 = 适用(未跳过)题 / 总题数 — 展示"证据面"多大.
+
+    text 模型多模态题跳过 → 覆盖率 <1 不是缺陷; 但同为高分时, 覆盖率低的
+    模型实际证据更少 (qwen3.5-4b: text 模态, 27/33=0.82)。
+    """
+    rows = list(results)
+    if not rows:
+        return None
+    skipped = sum(1 for r in rows if r.skipped)
+    return round((len(rows) - skipped) / len(rows), 3)
+
+
 # 定级阈值 (起始值, 待 P3 数据回流微调)
 # V6.23g (2026-12-05): T0 0.85→0.92 — 实证 qwen3-8b (8B 小模型) 在旧阈值下拿
 # 0.9228 得 T0 (题库加难度梯度后仍如此), 与"旗舰 T0"语义不符。0.92 让满分/
@@ -83,7 +126,10 @@ TIER_THRESHOLDS: tuple[tuple[float, str], ...] = (
 # V6.23g: errored 比例惩罚阈值 (errored = 调用失败/空 content/裁判全不可用,
 # 属供给侧故障非模型能力, 但错误率过高说明该轮评测证据不足)
 ERROR_RATE_DOWNGRADE = 0.10   # ≥10% errored → confidence 降一档
-ERROR_RATE_UNRELIABLE = 0.25  # ≥25% errored → 标记不可信, tier 强制降一档
+# V6.23m (2026-12-06): 0.25 → 0.20 — 生产实证 qwen3.5-4b 21% errored (7/33 题
+# siliconflow 连接失败) 排除了失败题后 renorm 抬到 T0 建议, 21% 刚好卡在旧阈值
+# 25% 下面。错误率 ≥20% 说明本轮证据已明显残缺, tier 强制降一档。
+ERROR_RATE_UNRELIABLE = 0.20  # ≥20% errored → 标记不可信, tier 强制降一档
 
 # 能力档序 (单一事实源: P2 入组校验与 P3 升降档规则都从这里取)
 TIER_ORDER = ["T0", "T1", "T2", "T3"]

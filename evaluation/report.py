@@ -91,6 +91,42 @@ async def save_run(result: EvalResult, triggered_by: str = "dashboard") -> int:
     return run_id
 
 
+def _effective_coverage(rows: list[ModelEvalQuestionResult]):
+    """实得分 (errored 按 0) + 覆盖率 — V6.23m.
+
+    total_score 排除失败题看"能力", 这里把失败按 0 计入 → "诚实视图":
+    供给不稳定也会如实反映 (qwen3.5-4b 案例: 能力 0.9647 vs 实得 ~0.70)。
+    历史 run 已落库, 由明细动态算, 不依赖重新评测。
+    """
+    from evaluation.question_bank import DIMENSION_BY_KEY, QUESTIONS
+
+    by_id = {q.id: q for q in QUESTIONS}
+    dims: dict[str, list[tuple[float, float]]] = {}
+    n_total = 0
+    n_skip = 0
+    for r in rows:
+        n_total += 1
+        if r.skipped:
+            n_skip += 1
+            continue
+        q = by_id.get(r.question_id)
+        w = q.weight if q is not None else 1.0
+        dims.setdefault(r.dimension, []).append((0.0 if r.errored else r.score, w))
+    pairs: list[tuple[float, float]] = []
+    for dim, items in dims.items():
+        w_sum = sum(w for _, w in items)
+        if w_sum <= 0:
+            continue
+        pairs.append((DIMENSION_BY_KEY[dim].weight,
+                      sum(s * w for s, w in items) / w_sum))
+    eff = None
+    w_sum = sum(w for _, w in pairs)
+    if pairs and w_sum > 0:
+        eff = round(sum(w * s for w, s in pairs) / w_sum, 4)
+    cov = round((n_total - n_skip) / n_total, 3) if n_total else None
+    return eff, cov
+
+
 async def list_runs(limit: int = 50, model: Optional[str] = None) -> list[dict]:
     """最近评测轮次 (看板列表)."""
     async with async_session_factory() as session:
@@ -99,7 +135,26 @@ async def list_runs(limit: int = 50, model: Optional[str] = None) -> list[dict]:
             stmt = (select(ModelEvalRun).where(ModelEvalRun.model == model)
                     .order_by(ModelEvalRun.id.desc()).limit(limit))
         rows = list((await session.execute(stmt)).scalars().all())
-        return [_run_row_from_result(r) for r in rows]
+        # V6.23m: 批量补实得分/覆盖率 (从单题明细动态算, 历史 run 也可用)
+        eff_map: dict[int, tuple] = {}
+        if rows:
+            qrows = list((await session.execute(
+                select(ModelEvalQuestionResult)
+                .where(ModelEvalQuestionResult.run_id.in_([r.id for r in rows]))
+            )).scalars().all())
+            grouped: dict[int, list[ModelEvalQuestionResult]] = {}
+            for qr in qrows:
+                grouped.setdefault(qr.run_id, []).append(qr)
+            for rid, g in grouped.items():
+                eff_map[rid] = _effective_coverage(g)
+        out = []
+        for r in rows:
+            d = _run_row_from_result(r)
+            eff, cov = eff_map.get(r.id, (None, None))
+            d["effective_total"] = eff
+            d["coverage"] = cov
+            out.append(d)
+        return out
 
 
 async def get_run(run_id: int) -> Optional[dict]:
@@ -130,4 +185,6 @@ async def get_run(run_id: int) -> Optional[dict]:
             }
             for q in results
         ]
+        # V6.23m: 实得分/覆盖率 (errored 按 0 计 + 证据面)
+        data["effective_total"], data["coverage"] = _effective_coverage(results)
         return data

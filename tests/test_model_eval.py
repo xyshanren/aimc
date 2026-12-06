@@ -302,7 +302,7 @@ def test_suggest_tier_thresholds_and_confidence():
 
 
 def test_suggest_tier_error_rate_penalty():
-    """V6.23g: errored 比例惩罚 — ≥10% 降 confidence, ≥25% tier 强制降一档"""
+    """V6.23g/m: errored 比例惩罚 — ≥10% 降 confidence, ≥20% tier 强制降一档"""
     from evaluation.scoring import suggest_tier
     all_dims = {"reasoning": 0.9, "code": 0.9, "instruction": 0.9,
                 "long_context": 0.9, "multimodal": 0.9}
@@ -311,21 +311,59 @@ def test_suggest_tier_error_rate_penalty():
     s0 = suggest_tier(0.95, all_dims, error_rate=0.0)
     assert s0.tier == "T0" and s0.confidence == "high"
 
-    # 18% errored (qwen3-8b 实证) → confidence 降档, tier 不变
+    # 18% errored (qwen3-8b 实证) → confidence 降档, tier 不变 (18% < 20%)
     s1 = suggest_tier(0.95, all_dims, error_rate=0.18)
-    assert s1.tier == "T0", "18% < 25% 不该强制降 tier"
+    assert s1.tier == "T0", "18% < 20% 不该强制降 tier"
     assert s1.confidence == "medium", "18% ≥ 10% 应降 confidence"
     assert any("错误率" in n for n in s1.notes)
 
+    # V6.23m: 21% (qwen3.5-4b 实证 7/33 供给失败, 旧阈值 25% 卡不住) → 强制降
+    s1b = suggest_tier(0.95, all_dims, error_rate=0.21)
+    assert s1b.tier == "T1", "21% ≥ 20% 应强制降一档"
+    assert any("不可信" in n for n in s1b.notes)
+
     # 30% errored → tier 强制降一档 (T0→T1) + confidence low
     s2 = suggest_tier(0.95, all_dims, error_rate=0.30)
-    assert s2.tier == "T1", "≥25% errored 应强制降一档"
+    assert s2.tier == "T1", "≥20% errored 应强制降一档"
     assert s2.confidence == "low"
     assert any("不可信" in n for n in s2.notes)
 
     # T3 不越界
     s3 = suggest_tier(0.3, all_dims, error_rate=0.5)
     assert s3.tier == "T3"
+
+
+def test_effective_score_and_coverage():
+    """V6.23m: 实得分 errored 按 0 计 (供给不稳定照实扣分), skipped 排除;
+    覆盖率 = 适用题 / 总题数 (证据面)."""
+    from evaluation.question_bank import Question
+    from evaluation.scoring import QuestionResult, coverage, effective_score
+
+    def q(qid, dim):
+        return Question(id=qid, dimension=dim, weight=1.0,
+                        prompt="p", grader={"type": "exact", "expected": "1"})
+
+    qs = [
+        QuestionResult(q("r_a", "reasoning"), 1.0, "ok"),
+        QuestionResult(q("c_a", "code"), 0.5, "ok"),
+        QuestionResult(q("c_b", "code"), 0.0, "err", errored=True),   # 按 0 计
+        QuestionResult(q("l_a", "long_context"), 1.0, "ok"),
+        QuestionResult(q("m_a", "multimodal"), 0.0, "skip", skipped=True),
+    ]
+    assert coverage(qs) == 0.8, "5 题 1 跳过 → 覆盖 4/5"
+
+    eff = effective_score(qs)
+    # 维度: reasoning 1.0, code (0.5+0)/2=0.25, long 1.0; 权重 .25/.25/.15 归一
+    exp = (1.0 * 0.25 + 0.25 * 0.25 + 1.0 * 0.15) / 0.65
+    assert abs(eff - round(exp, 4)) < 1e-6, f"实得应 {round(exp,4)}, 实际 {eff}"
+
+    # 维度全部 errored → 该维 0 分仍参与 (不是跳过)
+    qs2 = [
+        QuestionResult(q("c_a", "code"), 0.0, "err", errored=True),
+        QuestionResult(q("r_a", "reasoning"), 1.0, "ok"),
+    ]
+    eff2 = effective_score(qs2)  # code 0, reasoning 1 → 加权 (0.25*1 + 0.25*0)/0.5
+    assert abs(eff2 - 0.5) < 1e-6
 
 
 # ============================================================ runner

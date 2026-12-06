@@ -3307,11 +3307,21 @@ async function loadEvalRuns() {
             const pct = r.total_score === null || r.total_score === undefined
                 ? '<span class="badge badge-warn">失败</span>'
                 : '<b>' + Math.round(r.total_score * 100) + '</b> 分';
+            // V6.23m: 实得分 (errored 按 0) — 能力分排除失败题会虚高, 实得分
+            // 给出"这次评测真实拿到了多少" (qwen3.5-4b: 能力 96 分但实得 70)
+            let effBadge = '';
+            if (r.effective_total !== null && r.effective_total !== undefined
+                && r.total_score !== null && r.total_score !== undefined
+                && Math.abs(r.effective_total - r.total_score) > 0.005) {
+                effBadge = ' <span class="badge badge-warn" title="供给失败题按 0 计的实得分；覆盖 '
+                    + Math.round((r.coverage || 0) * 100) + '% 题库">实得 '
+                    + Math.round(r.effective_total * 100) + '</span>';
+            }
             const tier = (r.tier || '—') + ' <span class="text-muted">→ ' + esc(r.group || '') + '</span>';
             return '<tr onclick="evalOpenDetail(' + r.id + ')" style="cursor:pointer">'
                 + '<td>#' + r.id + '</td>'
                 + '<td><b>' + esc(r.model) + '</b></td>'
-                + '<td>' + pct + '</td>'
+                + '<td>' + pct + effBadge + '</td>'
                 + '<td>' + tier + '</td>'
                 + '<td>' + esc(r.confidence || '—') + (r.errors ? ' <span class="badge badge-warn">' + r.errors + ' 题失败</span>' : '') + '</td>'
                 + '<td><span class="text-muted">' + esc(r.bank_version || '—') + '</span></td>'

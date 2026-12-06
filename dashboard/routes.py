@@ -4562,10 +4562,37 @@ async def api_jobs_health(session: AsyncSession = Depends(get_session)):
             return f"{int(delta // 3600)}小时前"
         return f"{int(delta // 86400)}天前"
 
+    def _interval_for(job_id: str) -> Optional[float]:
+        """任务真实周期 (秒) — 周期感知健康判定 (V6.23m 2026-12-06).
+
+        背景: 健康卡用固定 1d/3d 阈值, 周/月级 job (weekly_suggest_changes /
+        monthly_official_audit) 永远报「过期」假警报; 长间隔采集 job 在两次
+        触发之间也必然"看起来落后"。按 job 自身周期分级:
+        healthy ≤ 1.5×周期 (最多漏跑半周期), warning ≤ 4×周期, 其余 stale。
+        batch_crawl_* 的 id 后缀就是秒数; weekly_*/monthly_* 前缀固定周期;
+        未知周期 job (探活/对账等高频) 回落旧固定阈值。
+        """
+        if job_id.startswith("batch_crawl_"):
+            tail = job_id.rsplit("_", 1)[-1]
+            if tail.isdigit():
+                return float(tail)
+        if job_id.startswith("weekly_"):
+            return 7 * 86400.0
+        if job_id.startswith("monthly_"):
+            return 30 * 86400.0
+        return None
+
     def _health(r) -> str:
         if r.last_success_at is None:
             return "unknown"
         age = (now - r.last_success_at).total_seconds()
+        iv = _interval_for(r.job_id)
+        if iv:
+            if age <= iv * 1.5:
+                return "healthy"
+            if age <= iv * 4:
+                return "warning"
+            return "stale"
         if age < 86400:
             return "healthy"
         if age < 3 * 86400:
