@@ -366,6 +366,41 @@ def test_effective_score_and_coverage():
     assert abs(eff2 - 0.5) < 1e-6
 
 
+def test_report_effective_matches_scoring():
+    """V6.23m.1 回归: report._effective_coverage 与 scoring.effective_score 一致.
+
+    曾犯 bug: report.py 的 w_sum 误求 pairs 第二元 (分数), 实得分全部算成
+    ≈ 维度权重均值 0.2 (生产验证 2026-12-06: glm-5.4 实得应为 0.9287 却显示 0.1996)。
+    """
+    from types import SimpleNamespace
+
+    from evaluation.report import _effective_coverage
+    from evaluation.scoring import QuestionResult, effective_score
+
+    def q(qid, dim):
+        from evaluation.question_bank import Question
+        return Question(id=qid, dimension=dim, weight=1.0,
+                        prompt="p", grader={"type": "exact", "expected": "1"})
+
+    # 与 test_effective_score_and_coverage 同构: 2 个错误题 (code 0.5 + code errored)
+    defs = [
+        ("r_a", "reasoning", 1.0, False, False),
+        ("c_a", "code", 0.5, False, False),
+        ("c_b", "code", 0.0, False, True),
+        ("l_a", "long_context", 1.0, False, False),
+        ("m_a", "multimodal", 0.0, True, False),
+    ]
+    rows = [SimpleNamespace(question_id=qid, dimension=dim, score=sc,
+                            skipped=sk, errored=er)
+            for qid, dim, sc, sk, er in defs]
+    qrs = [QuestionResult(q(qid, dim), sc, "d", skipped=sk, errored=er)
+           for qid, dim, sc, sk, er in defs]
+    eff, cov = _effective_coverage(rows)
+    assert abs(eff - effective_score(qrs)) < 1e-6, \
+        f"report 实得 {eff} 应与 scoring {effective_score(qrs)} 一致"
+    assert cov == 0.8
+
+
 # ============================================================ runner
 
 class _FakeRouter:

@@ -120,7 +120,7 @@ def _effective_coverage(rows: list[ModelEvalQuestionResult]):
         pairs.append((DIMENSION_BY_KEY[dim].weight,
                       sum(s * w for s, w in items) / w_sum))
     eff = None
-    w_sum = sum(w for _, w in pairs)
+    w_sum = sum(w for w, _ in pairs)  # 求和维度权重 (第一元); 曾误写第二元 → 实得 ≈0.2
     if pairs and w_sum > 0:
         eff = round(sum(w * s for w, s in pairs) / w_sum, 4)
     cov = round((n_total - n_skip) / n_total, 3) if n_total else None
