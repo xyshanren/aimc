@@ -333,6 +333,10 @@ async def run_evaluation(
             # V6.23: 单题 429 退避重试 (免费池限流通常是瞬时; 评测低频, 重试值得)
             # V6.23e: 空 content 也重试 (上游偶发空返回, i4_exact_token 实证
             # glm-5.4 两次评测一次正常一次空 → 0 分)。空/429 都算可重试故障。
+            # V6.23l.1 (2026-12-06): 连接失败/超时也重试 — 生产实证 qwen3.5-4b
+            # 评测 7/33 题 "调用失败: 连接失败" (siliconflow 瞬时), 不重试 →
+            # errored 排除后重新归一化抬高总分 (0.9647→T0 建议, 21% 错误率刚好
+            # 卡在强降档线 25% 下面)。连接类失败是典型供给瞬时故障, 与 429 同语义。
             retries = int(getattr(settings, "eval_retry_429", 0))
             data = None
             err = None
@@ -340,8 +344,11 @@ async def run_evaluation(
                 data, err = await _call_upstream(base_url, api_key, upstream, messages,
                                                  q.max_tokens, timeout=settings.request_timeout)
                 if err:
-                    if "429" not in err:
-                        break  # 非限流错误不重试 (如 400 client_error)
+                    _err_l = err.lower()
+                    _transient = ("429" in err or "连接失败" in err
+                                  or "timeout" in _err_l or "超时" in err)
+                    if not _transient:
+                        break  # 硬错误 (400 client_error 等) 不重试白等
                 elif not (data or {}).get("content", "").strip():
                     err = "上游返回空 content"
                 else:

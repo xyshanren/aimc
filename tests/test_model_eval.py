@@ -636,6 +636,60 @@ def test_run_evaluation_429_retry(monkeypatch):
     assert calls["n"] >= 2, "应发生至少一次重试"
 
 
+def test_run_evaluation_connection_error_retry(monkeypatch):
+    """V6.23l.1: 连接失败 (瞬时供给故障) 也退避重试 — 不 errored 排除抬分."""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    from config import settings
+
+    monkeypatch.setattr(settings, "eval_retry_429", 2, raising=False)
+    monkeypatch.setattr(router_mod, "route_engine",
+                        _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+
+    calls = {"n": 0}
+
+    async def _conn_flaky(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        prompt = messages[0]["content"]
+        prompt = prompt[0]["text"] if isinstance(prompt, list) else prompt
+        if calls["n"] == 1 and "三个苹果" in prompt:  # 首题 r1 第一次连接失败
+            return None, "连接失败: 上游连接被拒绝"
+        return await _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout)
+
+    monkeypatch.setattr(runner, "_call_upstream", _conn_flaky)
+
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.errors == 0, "连接失败首击应重试成功, 不计为错误"
+    assert calls["n"] >= 2, "应发生至少一次重试"
+
+
+def test_run_evaluation_400_not_retried(monkeypatch):
+    """V6.23l.1: 硬错误 (400 client_error) 不重试 — 白等无意义."""
+    import evaluation.runner as runner
+    import gateway.router as router_mod
+    from config import settings
+
+    monkeypatch.setattr(settings, "eval_retry_429", 2, raising=False)
+    monkeypatch.setattr(router_mod, "route_engine",
+                        _FakeRouter(modality="multimodal"))
+    monkeypatch.setattr(runner, "_validate_target", lambda url: True)
+
+    calls = {"n": 0}
+
+    async def _always_400(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        return None, "HTTP 400: 请求错误 (client_error)"
+
+    monkeypatch.setattr(runner, "_call_upstream", _always_400)
+
+    # 首题只调 1 次就放弃 → 每题恰好 1 次调用
+    result = asyncio.run(runner.run_evaluation("minimax-m4", judge=_fake_judge))
+    assert result.errors == len(result.results)
+    assert calls["n"] == len(result.results), \
+        "400 不重试, 每题应恰好 1 次调用"
+
+
 def test_run_evaluation_429_all_fail_counted(monkeypatch):
     """V6.23: 重试耗尽仍 429 → 计为 errored 题目, 不无限重试."""
     import evaluation.runner as runner
