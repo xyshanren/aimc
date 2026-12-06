@@ -531,6 +531,7 @@
                     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
                         <select id="agent-eval-model-select" class="select" style="max-width:280px;"><option value="">— 加载候选…</option></select>
                         <button class="btn" id="agent-eval-run-btn" onclick="agentEvalStart()" disabled>开始 Agent 评测</button>
+                        <button class="btn" id="agent-suggest-btn" onclick="agentEvalSuggest()">按结果生成分级/入组建议</button>
                         <span id="agent-eval-state" class="meta"></span>
                     </div>
                     <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">

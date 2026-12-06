@@ -266,6 +266,37 @@ def test_run_agent_eval_sampling(monkeypatch):
         "agent 评测渠道必须收敛到订阅/免费档"
 
 
+def test_agent_suggest_rules():
+    """V6.25: agent 评测 → 分级/入组建议 (降档 <45% / 入组 ≥70% 且缺组)."""
+    from evaluation.agent_runner import agent_eval_suggestion_hits
+
+    def agg(passed, tasks=3, samples=9):
+        return {"model": "m", "tasks": tasks, "passed": passed, "samples": samples}
+
+    # 低分 T1 不在 strong → 降档建议 (T1→T2)
+    hits = agent_eval_suggestion_hits(agg(3), "T1", {"tier:balanced"})
+    dem = [h for h in hits if h["change_type"] == "tier_change"]
+    assert dem and dem[0]["suggested_value"] == "T2", f"低分应建议降档, 实际 {hits}"
+
+    # 高分 T0 不在 flagship → 入组建议; 已是成员 → 不再建议 (也不降档)
+    hits2 = agent_eval_suggestion_hits(agg(7), "T0", set())
+    assert any(h["change_type"] == "add_to_group" and h["suggested_value"] == "tier:flagship"
+               for h in hits2)
+    hits3 = agent_eval_suggestion_hits(agg(7), "T0", {"tier:flagship"})
+    assert not any(h["change_type"] == "add_to_group" for h in hits3), "已是成员不应建议入组"
+
+    # 任务数不足 (只完成 1 个) → 不判
+    assert agent_eval_suggestion_hits(agg(3, tasks=1, samples=3), "T1", set()) == []
+
+    # 高分不强推升档 (0.89 T1 → 无 tier_change 建议)
+    hits4 = agent_eval_suggestion_hits(agg(8), "T1", {"tier:strong"})
+    assert not any(h["change_type"] == "tier_change" for h in hits4), \
+        "agent 单源不做升档 (flash 0.89 升 T0 荒谬)"
+
+    # based_on 带 source=agent_eval (建议中心可按来源过滤/追溯)
+    assert hits2[0]["based_on"]["source"] == "agent_eval"
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))

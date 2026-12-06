@@ -3385,6 +3385,28 @@ async function agentEvalStart() {
     }
 }
 
+async function agentEvalSuggest() {
+    // V6.25: agent 评测结果 → 建议中心 (pending, source=agent_eval)。
+    // 人工在「运维 → 建议中心」审批, apply_suggestions 生效。
+    const state = document.getElementById('agent-eval-state');
+    const btn = document.getElementById('agent-suggest-btn');
+    if (btn) btn.disabled = true;
+    if (state) state.textContent = '生成中…';
+    try {
+        const resp = await authFetch('/dashboard/api/eval/agent-suggest', { method: 'POST' });
+        if (resp.ok) {
+            if (state) state.textContent = '已生成 pending 建议 — 到「建议中心」审批后生效';
+            setTimeout(loadAgentEval, 4000);
+        } else {
+            if (state) state.textContent = '生成失败: ' + resp.status;
+        }
+    } catch (e) {
+        if (state) state.textContent = '生成失败: ' + e;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 // ===== 评测 P2: 按建议入组 (预检 + 人工确认) =====
 async function evalOpenGroupPlan(runId) {
     const box = document.getElementById('eval-group-plan');

@@ -4766,3 +4766,23 @@ async def eval_agent_run_start(body: dict):
     _AGENT_RUNNING.add(model)
     asyncio.create_task(_run_agent_eval_task(model))
     return {"status": "started", "model": model}
+
+
+@router.post("/api/eval/agent-suggest")
+async def eval_agent_suggest():
+    """agent 评测结果 → 建议中心 (pending, source=agent_eval).
+
+    规则 (evaluation/agent_runner): 通过率 <45% 且 ∈{T0,T1} → 降档建议;
+    通过率 ≥70% 且不在档位对应组 → 入组建议。建议中心人工审批后
+    scripts/apply_suggestions.py 生效 (tier_change / add_to_group 都支持)。
+    """
+    async def _task():
+        from evaluation.agent_runner import generate_agent_suggestions
+        try:
+            n = await generate_agent_suggestions(apply=True)
+            logger.info("agent 评测建议: 写入 %s 条 pending", n)
+        except Exception:
+            logger.exception("agent 评测建议生成失败")
+
+    asyncio.create_task(_task())
+    return {"status": "started"}

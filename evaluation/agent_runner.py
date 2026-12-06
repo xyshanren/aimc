@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import datetime
 from typing import Optional
@@ -22,8 +23,10 @@ from typing import Optional
 from sqlalchemy import select
 
 from db.engine import async_session_factory
-from db.models import AgentEvalRun, ModelRegistry
+from db.models import (AgentEvalRun, ModelChangeSuggestion, ModelGroupMember,
+                       ModelRegistry)
 from evaluation.agent_tasks import AGENT_TASK_SUITE_VERSION, AGENT_TASKS, AgentTask
+from evaluation.constants import TIER_ORDER
 from evaluation.sandbox import evaluate_solution
 
 logger = logging.getLogger(__name__)
@@ -202,5 +205,133 @@ async def latest_agent_runs(limit: int = 50) -> list[dict]:
         return out
 
 
+# ================= 分级/入组建议联动 (V6.25, 2026-12-06) =================
+# agent 评测 → model_change_suggestions (pending, source=agent_eval), 人工在
+# 建议中心审批, scripts/apply_suggestions.py 生效 (加组/tier 变更都支持)。
+# 只有两条保守规则 — 降档/入组用 agent 单证据可提; **升档不做**: agent 高分
+# 不代表升档 (flash 0.89 升 T0 荒谬), 升档仍需 usage+评测多证据。
+
+AGENT_TIER_TO_GROUP = {"T0": "tier:flagship", "T1": "tier:strong"}
+AGENT_DEMOTE_RATE_MAX = 0.45   # 通过率 < 此值且 ∈{T0,T1} → 建议降一档
+AGENT_JOIN_RATE_MIN = 0.70     # 通过率 ≥ 此值且不在档位对应组 → 建议入组
+AGENT_MIN_TASKS = 2            # 至少完成 N 个任务才给建议 (样本太少不判)
+SOURCE_TAG_AGENT = "agent_eval"
+
+
+async def _latest_batch() -> dict[str, dict]:
+    """每模型最新一轮 (按 id 倒序首次出现的 (model,task) 集合), 只统计 completed."""
+    async with async_session_factory() as session:
+        rows = list((await session.execute(
+            select(AgentEvalRun)
+            .where(AgentEvalRun.status == "completed")
+            .order_by(AgentEvalRun.id.desc())
+        )).scalars().all())
+    by_model: dict[str, dict] = {}
+    seen: set[tuple[str, str]] = set()
+    for r in rows:
+        if (r.model, r.task_id) in seen:
+            continue
+        seen.add((r.model, r.task_id))
+        agg = by_model.setdefault(r.model, {
+            "model": r.model, "tasks": 0, "passed": 0, "samples": 0, "last_at": None})
+        agg["tasks"] += 1
+        agg["passed"] += r.passed
+        agg["samples"] += r.samples
+        if agg["last_at"] is None or (r.created_at and r.created_at > agg["last_at"]):
+            agg["last_at"] = r.created_at
+    return by_model
+
+
+async def _registry_status(model: str) -> tuple[str, str]:
+    """注册表 (tier, status) — 策展语义."""
+    from gateway.router import route_engine
+    await route_engine._auto_refresh_if_stale()
+    reg = route_engine._registry_cache.get(model)
+    if reg is None:
+        return "", "missing"
+    return getattr(reg, "tier", "") or "", getattr(reg, "status", "") or ""
+
+
+async def _member_groups(model: str) -> set[str]:
+    async with async_session_factory() as session:
+        rows = list((await session.execute(
+            select(ModelGroupMember.group_id)
+            .where(ModelGroupMember.model_id == model,
+                   ModelGroupMember.is_active == 1)
+        )).scalars().all())
+    return set(rows)
+
+
+def agent_eval_suggestion_hits(agg: dict, tier: str,
+                               member_groups: set[str]) -> list[dict]:
+    """纯函数规则 (可单测)."""
+    rate = agg["passed"] / agg["samples"] if agg["samples"] else 0.0
+    hits: list[dict] = []
+    if agg["tasks"] < AGENT_MIN_TASKS:
+        return hits
+    if tier in ("T0", "T1"):
+        if rate < AGENT_DEMOTE_RATE_MAX:
+            idx = TIER_ORDER.index(tier)
+            lower = TIER_ORDER[min(idx + 1, len(TIER_ORDER) - 1)]
+            hits.append({
+                "change_type": "tier_change",
+                "suggested_value": lower, "current_value": tier,
+                "reason": (f"Agent 评测通过率 {rate:.0%} ({agg['passed']}/{agg['samples']}, "
+                           f"{agg['tasks']} 任务) 低于降档线 {AGENT_DEMOTE_RATE_MAX:.0%} — "
+                           f"长程任务交付大量失败 → 建议降档 (人工复核)"),
+                "confidence": 0.5,
+                "based_on": {"source": SOURCE_TAG_AGENT,
+                             "rate": round(rate, 3), "passed": agg["passed"],
+                             "samples": agg["samples"], "tasks": agg["tasks"]},
+            })
+        group = AGENT_TIER_TO_GROUP.get(tier)
+        if rate >= AGENT_JOIN_RATE_MIN and group and group not in member_groups:
+            hits.append({
+                "change_type": "add_to_group",
+                "suggested_value": group, "current_value": None,
+                "reason": (f"Agent 评测通过率 {rate:.0%} 支撑 {tier} 档, 但不在 {group} — "
+                           f"建议入组 (人工复核后由建议中心应用)"),
+                "confidence": 0.55,
+                "based_on": {"source": SOURCE_TAG_AGENT, "rate": round(rate, 3),
+                             "tier": tier, "group": group},
+            })
+    return hits
+
+
+async def generate_agent_suggestions(apply: bool = False) -> int:
+    """汇总 agent 评测最新一轮 → 写 pending 建议 (去重). 返回写入条数."""
+    aggs = await _latest_batch()
+    created = 0
+    async with async_session_factory() as session:
+        pending = set((m, t, v or "") for m, t, v in list((await session.execute(
+            select(ModelChangeSuggestion.model_id, ModelChangeSuggestion.change_type,
+                   ModelChangeSuggestion.suggested_value)
+            .where(ModelChangeSuggestion.status == "pending")
+        )).all()))
+        for model, agg in sorted(aggs.items()):
+            tier, status = await _registry_status(model)
+            if status != "active":
+                continue  # 非 active 不参与建议 (幽灵/退役)
+            groups = await _member_groups(model)
+            for h in agent_eval_suggestion_hits(agg, tier, groups):
+                key = (model, h["change_type"], h["suggested_value"] or "")
+                if key in pending:
+                    continue
+                session.add(ModelChangeSuggestion(
+                    model_id=model, change_type=h["change_type"],
+                    suggested_value=h["suggested_value"],
+                    current_value=h["current_value"],
+                    reason=h["reason"], confidence=h["confidence"],
+                    based_on=json.dumps(h["based_on"], ensure_ascii=False),
+                    status="pending", created_at=datetime.now()))
+                pending.add(key)
+                created += 1
+        if created:
+            await session.commit()
+    return created
+
+
 # re-export 供端点 import
-__all__ = ["AgentEvalRun", "agent_eligible_models", "latest_agent_runs", "run_agent_eval"]
+__all__ = ["AgentEvalRun", "agent_eligible_models", "latest_agent_runs",
+           "run_agent_eval", "generate_agent_suggestions",
+           "agent_eval_suggestion_hits", "SOURCE_TAG_AGENT"]
