@@ -58,8 +58,13 @@ class _GateRouter:
     def select_channel(self, model, messages=None, *a, **k):
         self.calls.append({"model": model, "billing_priority": k.get("billing_priority")})
         if model == "t0_sub":
-            return {"name": "glm_bigmodel", "_channel_model": "t0_sub-upstream"}
-        return None  # t1_pay 的按量渠道不返回 → 闸门拦截
+            return {"name": "glm_bigmodel", "billing_mode": "subscription",
+                    "_channel_model": "t0_sub-upstream"}
+        if model == "t1_pay":
+            # 只有按量渠道; select_channel 会"不饿死"回落 → 必须按 billing_mode 拦截
+            return {"name": "siliconflow_aggregator", "billing_mode": "pay_per_token",
+                    "_channel_model": "t1_pay-upstream"}
+        return None
 
 
 def test_agent_eligible_models_gate(monkeypatch):
@@ -247,8 +252,8 @@ def test_run_agent_eval_sampling(monkeypatch):
 
         def select_channel(self, model, messages=None, *a, **k):
             calls["priorities"].append(k.get("billing_priority"))
-            return {"name": "glm_bigmodel", "base_url": "https://x/v1",
-                    "api_key": "k", "_channel_model": "up"}
+            return {"name": "glm_bigmodel", "billing_mode": "subscription",
+                    "base_url": "https://x/v1", "api_key": "k", "_channel_model": "up"}
 
     import gateway.router as router_mod
     monkeypatch.setattr(router_mod, "route_engine", _Router())

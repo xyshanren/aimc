@@ -48,8 +48,11 @@ async def agent_eligible_models() -> list[dict]:
             continue
         ch = route_engine.select_channel(
             reg.model_id, billing_priority=AGENT_BILLING_PRIORITY)
-        if ch is None:
-            continue  # 无订阅/免费渠道 → 不开放 (成本闸门)
+        # 成本闸门: 必须真实命中订阅/免费渠道 — select_channel 在候选全被档位
+        # 过滤时会"不饿死"回落全部候选, 单看非 None 会放行按量-only 模型
+        # (生产 2026-12-06 验证: 9 个 siliconflow 按量-only T1 混进候选)。
+        if ch is None or ch.get("billing_mode") not in AGENT_BILLING_PRIORITY:
+            continue
         out.append({
             "model": reg.model_id,
             "tier": reg.tier,
@@ -73,8 +76,8 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
 
     await route_engine._auto_refresh_if_stale()
     ch = route_engine.select_channel(model, billing_priority=AGENT_BILLING_PRIORITY)
-    if ch is None:
-        # 无订阅/免费渠道 → 记一行 channel_error (理论上不会被触发, 前端已拦)
+    if ch is None or ch.get("billing_mode") not in AGENT_BILLING_PRIORITY:
+        # 无订阅/免费渠道 → 记一行 channel_error (前端/候选闸门已拦, 双保险)
         return await _insert(AgentEvalRun(
             model=model, task_id="(no-channel)", suite_version=AGENT_TASK_SUITE_VERSION,
             status="channel_error", samples=samples, passed=0, score=None,
