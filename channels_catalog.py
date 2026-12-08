@@ -20,9 +20,8 @@ import os
 #   T0→tier:flagship  T1→tier:strong  T2→tier:balanced  T3/T4→tier:light
 #   multimodal/vision 额外入 tier:vision (T0/T1) 或 tier:vision-light (T2+)
 # 与生产策展对齐的三个精细控制 (2026-10-15):
-#   specialized: "tier:xxx" — 特化模型只进该组 (如 kimi-k2.7-code 只进
-#     tier:code, glm-4.6v-flash 只进 tier:vision-light); 泛用 capabilities
-#     含 'code' 不再作为入组信号 (生产 tier:code 只放特化代码模型)
+#   specialized: "tier:xxx" — 特化模型只进该组 (如 glm-4.6v-flash 只进
+#     tier:vision-light); 泛用 capabilities 含 'code' 不作为入组信号
 #   auto_group: False — registry 保留行但不入任何组 (生产策展移出组的
 #     模型, 如 deepseek-v3/qwen2.5-72b, 仅直接路由)
 #   group_priorities: {组: priority} — 入组时用生产的精确优先级,
@@ -173,22 +172,21 @@ MODEL_REGISTRY = {
         "capabilities": ["reasoning", "code", "math"],
         "context_length": 131072,
     },
-    # --- 2026-10-15 对齐生产新增 (tier:code / tier:light 供给, 生产 registry 同名同档) ---
+    # --- 2026-10-15 对齐生产新增 (代码模型 / tier:light 供给, 生产 registry 同名同档) ---
+    # 两个代码模型原只进 tier:code; 该组 2026-12-09 退役 (生产全历史 69 次调用,
+    # 止于 2026-09-12) → registry 保留行 + 价行仅直接路由, 不入任何组
     "kimi-k2.7-code": {
         "tier": "T1", "family": "kimi", "modality": "text",
-        "specialized": "tier:code",
-        # code_specialized: 代码**特化**标记 (V6.17d) —— tier:code 组要求的能力标签。
-        # 泛用模型即便 capabilities 含 'code' 也不满足 (那是"会写代码", 不是"代码专用")
+        "auto_group": False,
+        # code_specialized 现仅描述性标签 (无组再要求该能力; 与生产 registry 保持一致)
         "capabilities": ["code", "code_specialized"],
         "context_length": 262144,
-        "group_priorities": {"tier:code": 100},
     },
     "qwen3-coder-30b-a3b-instruct": {
         "tier": "T3", "family": "qwen", "modality": "text",
-        "specialized": "tier:code",
+        "auto_group": False,
         "capabilities": ["code", "code_specialized"],
         "context_length": 262144,
-        "group_priorities": {"tier:code": 105},
     },
     "qwen3-8b": {
         "tier": "T4", "family": "qwen", "modality": "text",
@@ -254,7 +252,7 @@ RAW_ALIASES = {
     "zai-org/GLM-5.3": "glm-5.3",
     "zai-org/GLM-5.3-Flash": "glm-5.3-flash",
     "zai-org/GLM-5.2": "glm-5.2",
-    # 2026-10-15: tier:code / tier:light 供给 (raw 名与生产 ch3 价行一致)
+    # 2026-10-15: 代码模型 / tier:light 供给 (raw 名与生产 ch3 价行一致)
     "moonshotai/Kimi-K2.7-Code": "kimi-k2.7-code",
     "Qwen/Qwen3-Coder-30B-A3B-Instruct": "qwen3-coder-30b-a3b-instruct",
     "Qwen/Qwen3-8B": "qwen3-8b",
@@ -393,7 +391,7 @@ CHANNELS = [
             ("zai-org/GLM-5.3-Flash", "normal", "全天", 0.8, 2.8, 0.23),
             ("zai-org/GLM-5.2", "normal", "全天", 8.0, 28.0),
             ("tencent/Hy4-preview", "normal", "全天", 6.0, 18.0, 0.30),
-            # 2026-10-15 新增: tier:code / tier:light 供给 (与生产 ch3 价行一致)
+            # 2026-10-15 新增: 代码模型 / tier:light 供给 (与生产 ch3 价行一致)
             ("moonshotai/Kimi-K2.7-Code", "normal", "全天", 6.5, 27.0),
             ("Qwen/Qwen3-Coder-30B-A3B-Instruct", "normal", "全天", 0.7, 2.8),
             ("Qwen/Qwen3-8B", "normal", "全天", 0.0, 0.0),

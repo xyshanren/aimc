@@ -51,7 +51,7 @@ client = OpenAI(
     api_key="your-aimc-key",
 )
 response = client.chat.completions.create(
-    model="deepseek-v4-pro",  # 或 "tier:flagship" / "tier:code"
+    model="deepseek-v4-pro",  # 或组路由 "tier:flagship" / "tier:strong"
     messages=[{"role": "user", "content": "Hello!"}],
 )
 ```

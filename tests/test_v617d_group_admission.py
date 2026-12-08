@@ -79,10 +79,11 @@ def test_runtime_accepts_tier_exact_match():
 
 
 def test_runtime_accepts_capabilities_subset():
+    """组要求的能力必须是模型能力的子集 (原 tier:code 组的准入机制, 通用保留)"""
     from gateway.group_rules import group_runtime_accepts
     g = _grp(caps='["code_specialized"]')
     assert group_runtime_accepts(g, _reg(caps='["code","code_specialized"]'))[0] is True
-    # 泛用模型即便带 'code' 也不满足"代码特化"
+    # 泛用模型即便带 'code' 也不具备 'code_specialized'
     ok, reason = group_runtime_accepts(g, _reg(caps='["general","code"]'))
     assert ok is False and reason == "capabilities"
 
@@ -158,10 +159,15 @@ def test_candidates_exclude_non_chat_modality():
     assert ids == ["glm-5.2"]
 
 
-def test_candidates_code_group_requires_specialized():
+def test_candidates_capability_constrained_group():
+    """组定义的 capabilities 约束: 候选必须具备该能力 (泛用 'code' ≠ 'code_specialized')
+
+    原 tier:code 组用它收代码特化模型; 该默认组 2026-12-09 退役后机制保留,
+    自定义组仍可用 — 这里用一个非默认组 id 验证, 不依赖 tier:code 存在。
+    """
     from gateway.group_rules import group_candidate_models
     g = _grp(caps='["code_specialized"]')
-    g.group_id = "tier:code"
+    g.group_id = "tier:custom-caps"
     rows = [
         types.SimpleNamespace(model_id="coder-x", tier="T1", modality="text",
                               capabilities='["code","code_specialized"]',
@@ -172,6 +178,15 @@ def test_candidates_code_group_requires_specialized():
     ]
     ids = [c["model_id"] for c in group_candidate_models(g, rows)]
     assert ids == ["coder-x"]
+
+
+def test_tier_policy_has_no_retired_code_group():
+    """tier:code 已退役 (2026-12-09): 策展白名单与默认组种子都不应再有它"""
+    from gateway.group_rules import GROUP_TIER_POLICY
+    from db.seed_default import DEFAULT_GROUPS
+    assert "tier:code" not in GROUP_TIER_POLICY
+    assert "tier:code" not in {g[0] for g in DEFAULT_GROUPS}
+    assert len(DEFAULT_GROUPS) == 6
 
 
 def test_candidates_tier_policy_whitelist():
@@ -278,9 +293,9 @@ def _seed_rows():
             async with db_engine.async_session_factory() as session:
                 # 清掉本文件造的测试数据 (重复执行不撞唯一约束)
                 await session.execute(delete(ModelGroupMember).where(
-                    ModelGroupMember.group_id.in_(["tier:vision", "tier:code"])))
+                    ModelGroupMember.group_id.in_(["tier:vision", "tier:custom-caps"])))
                 await session.execute(delete(ModelGroup).where(
-                    ModelGroup.group_id.in_(["tier:vision", "tier:code"])))
+                    ModelGroup.group_id.in_(["tier:vision", "tier:custom-caps"])))
                 await session.execute(delete(ModelRegistry).where(
                     ModelRegistry.model_id.in_(["m-mm", "m-mm2", "m-text", "coder-x", "general-y"])))
                 session.add(ModelRegistry(
@@ -307,8 +322,9 @@ def _seed_rows():
                     group_id="tier:vision", display_name="视觉组", tier=None,
                     capabilities=None, min_context=0, require_vision=1,
                     strategy="cheapest", fallback_group=None, enabled=1, sort_order=25))
+                # 能力约束组 (原 tier:code 的机制验证; 组 id 用非默认值)
                 session.add(ModelGroup(
-                    group_id="tier:code", display_name="代码组", tier=None,
+                    group_id="tier:custom-caps", display_name="能力约束组", tier=None,
                     capabilities='["code_specialized"]', min_context=0, require_vision=0,
                     strategy="cheapest", fallback_group=None, enabled=1, sort_order=50))
                 session.add(ModelGroupMember(
@@ -357,10 +373,10 @@ def test_registry_groups_returns_candidates_and_priority():
             assert "coder-x" not in ids       # 纯文本 (虽 T1) → 不该在视觉组
             assert "general-y" not in ids
             assert vis["suggested_priority"] == 105   # 组内 100 → +5
-            code = groups["tier:code"]
-            code_ids = [x["model_id"] for x in code["candidates"]]
-            assert code_ids == ["coder-x"]    # 仅代码特化
-            assert code["suggested_priority"] == 100
+            caps = groups["tier:custom-caps"]
+            caps_ids = [x["model_id"] for x in caps["candidates"]]
+            assert caps_ids == ["coder-x"]    # 仅具备组要求能力的模型
+            assert caps["suggested_priority"] == 100
     asyncio.run(run())
 
 

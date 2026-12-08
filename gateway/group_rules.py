@@ -20,11 +20,11 @@
 语义要求 (用户 2026-10-21 拍板):
   - tier:vision / tier:vision-light → 必须是多模态 (modality ∈ vision/multimodal),
     由组定义 require_vision=1 在运行时强制, 候选列表同源镜像;
-  - tier:code → 必须是**代码特化**模型, 由组定义 capabilities=["code_specialized"]
-    在运行时强制 (tag 由策展给特化模型打, 泛用模型即便 capabilities 含 'code'
-    也不算特化); 候选列表同源镜像。
-  - 以后若"模型大多数都支持视觉"或"不再做代码特化", 只需改组定义一行
-    (清 require_vision / 清 capabilities), 路由与看板同时生效, 或直接简化分组。
+  - 组要求的能力必须是模型能力的子集 (capabilities 子集规则, 通用机制)。
+    原 tier:code 组用它要求 code_specialized —— 该组已于 2026-12-09 退役
+    (生产近 3 个月零调用), 自定义组仍可用组定义的 capabilities 约束成员。
+  - 以后若"模型大多数都支持视觉", 只需改组定义一行 (清 require_vision),
+    路由与看板同时生效, 或直接简化分组。
 """
 from __future__ import annotations
 
@@ -51,7 +51,6 @@ GROUP_TIER_POLICY: dict[str, Optional[list[str]]] = {
     "tier:light": ["T3", "T4"],
     "tier:vision": ["T0", "T1"],
     "tier:vision-light": ["T2", "T3", "T4"],
-    "tier:code": None,          # 代码组不限档, 但要求 code_specialized 能力
 }
 
 

@@ -383,7 +383,7 @@ channels ─┬─ accounts (1:N, FK)
                  ├─ cached_input_price + cache_write_price
                  └─ is_promotion + effective_from/to (V4.8.5)
 
-model_groups ─┬─ 7 个 tier:* 组 (flagship/strong/balanced/light/vision/vision-light/code)
+model_groups ─┬─ 6 个 tier:* 组 (flagship/strong/balanced/light/vision/vision-light)
               └─ model_group_members (P0-1: FK + UNIQUE)
                    ├─ group_id (FK -> model_groups.id)
                    └─ model_id (FK -> model_registry.model_id)

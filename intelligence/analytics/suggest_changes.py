@@ -397,7 +397,9 @@ async def rule_merge_groups(session: AsyncSession) -> list[GroupChangeSuggestion
         .group_by(ModelGroup.group_id)
     )
     rows = (await session.execute(stmt)).all()
-    # 找低使用率 group (排除 tier:flagship 等核心)
+    # 找低使用率 group (排除核心组)。tier:code 已退役 (2026-12-09) 但存量库可能尚未跑
+    # 迁移删组 —— 仍列为保护: 否则本规则会按它的 fallback 建议"合并进 tier:balanced",
+    # 批准后把两个代码模型灌进通用组 (退役的意图是仅直接路由, 不入任何组)
     protected = {"tier:flagship", "tier:vision", "tier:code"}
     for r in rows:
         if r.group_id in protected:
@@ -438,7 +440,7 @@ async def rule_delete_groups(session: AsyncSession) -> list[GroupChangeSuggestio
     """规则 2: 删除 0 使用率 group (30 天 0 请求)"""
     suggestions = []
     cutoff = datetime.now() - timedelta(days=30)
-    protected = {"tier:flagship", "tier:vision", "tier:code"}
+    protected = {"tier:flagship", "tier:vision", "tier:code"}  # tier:code: 见 rule_merge_groups
     stmt = (
         select(ModelGroup.group_id)
         .outerjoin(ModelGroupMember, ModelGroup.id == ModelGroupMember.group_id)

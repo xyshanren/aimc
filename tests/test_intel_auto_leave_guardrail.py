@@ -78,7 +78,8 @@ async def _seed_session(session, *, with_channel: bool, model_id: str):
     session.add(ModelGroup(
         id=2, group_id="tier:strong", enabled=1, sort_order=2,
     ))
-    for gname in ("tier:strong", "tier:code"):
+    # 两个组各一条成员行 (多组场景; 组名任取, 不依赖默认组清单)
+    for gname in ("tier:strong", "tier:balanced"):
         session.add(ModelGroupMember(
             group_id=gname, model_id=model_id,
             priority=100, weight=1.0, added_by="manual",

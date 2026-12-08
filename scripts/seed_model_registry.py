@@ -82,7 +82,7 @@ MODEL_REGISTRY = [
     (
         "deepseek-v3.2", "deepseek", "DeepSeek V3.2", "T2",
         ["reasoning", "code", "general"], 128000, "text", 0, "2026-07",
-        "V3.2 代码向, tier:code 成员",
+        "V3.2 代码向",
     ),
     # V4.9.5 (2026-08-25): DeepSeek 视觉实验版, 官方已上线
     # 价格同 v4-flash, 图片转 token 后与文本合并计费

@@ -160,7 +160,7 @@ def test_add_channel_creates_everything_and_flips_setup_done():
             # 自动种子: registry + 默认组 (V6.17)
             # 9 个: v3/qwen2.5-72b/5.3/5.3-flash/5.2 + k2.7-code/qwen3-coder/qwen3-8b/qwen3.5-4b
             assert data["seed"]["registry_created"] == 9
-            assert data["seed"]["members_created"] >= 8   # tier 组 + vision 映射
+            assert data["seed"]["members_created"] >= 6   # tier 组 + vision 映射
 
             rows = await _account_rows()
             assert len(rows) == 1
@@ -177,7 +177,10 @@ def test_add_channel_creates_everything_and_flips_setup_done():
             async with _asf() as s:
                 gids = set((await s.execute(select(ModelGroup.group_id))).scalars().all())
                 assert {"tier:flagship", "tier:strong", "tier:balanced", "tier:light",
-                        "tier:vision", "tier:vision-light", "tier:code"} <= gids
+                        "tier:vision", "tier:vision-light"} <= gids
+                # 2026-12-09 tier:code 退役: 默认组 6 个, 新库不再建代码组
+                assert "tier:code" not in gids
+                assert len(gids) == 6
                 reg = set((await s.execute(select(ModelRegistry.model_id))).scalars().all())
                 assert {"deepseek-v3", "qwen2.5-72b"} <= reg
                 members = set((await s.execute(
@@ -190,14 +193,16 @@ def test_add_channel_creates_everything_and_flips_setup_done():
                 assert ("tier:strong", "glm-5.3-flash") in members
                 assert ("tier:vision", "glm-5.3-flash") in members
                 assert ("tier:flagship", "glm-5.4") not in members
-                assert ("tier:code", "kimi-k2.7-code") in members
                 assert ("tier:light", "qwen3-8b") in members
                 # 生产策展排除: deepseek-v3/qwen2.5-72b registry-only 不入组
                 assert ("tier:balanced", "deepseek-v3") not in members
                 assert ("tier:balanced", "qwen2.5-72b") not in members
-                # 特化: tier:code 只放代码特化模型
-                assert ("tier:code", "glm-5.2") not in members
-                assert ("tier:code", "glm-5.3-flash") not in members
+                # 代码模型: registry 行保留 (可直连), 但不入任何组 — 原只进 tier:code,
+                # 该组退役后不随 tier 落进 strong/light (catalog auto_group=False)
+                member_models = {m for _g, m in members}
+                assert "kimi-k2.7-code" in reg and "kimi-k2.7-code" not in member_models
+                assert "qwen3-coder-30b-a3b-instruct" in reg
+                assert "qwen3-coder-30b-a3b-instruct" not in member_models
 
             # setup_done 因账号存在而翻 true
             resp = await c.get("/dashboard/api/onboarding/status")
@@ -433,7 +438,7 @@ def test_absence_suggestion_with_member_and_idempotent():
         from sqlalchemy import select
         try:
             async with async_session_factory() as s:
-                s.add(ModelGroupMember(group_id="tier:code", model_id="ma-old",
+                s.add(ModelGroupMember(group_id="tier:strong", model_id="ma-old",
                                        priority=100, weight=1.0, added_by="test"))
                 await s.commit()
             await detect_missing_models("pa2", ["ma-old", "ma-new"])

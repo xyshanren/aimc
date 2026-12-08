@@ -65,6 +65,7 @@ AIMC 当前有 **35 个 migration 脚本**（`db/migrations/`）：
 2026_10_22_v6x_failed_channels_null.py    # V6.18 failed_channels JSON 'null' 占位清理 (无失败链的行改回 SQL NULL)
 2026_10_23_v6x_minimax_tool_history.py     # channels.sanitize_tool_history (MiniMax 2013 tool 配对清洗, minimax=1) + transcripts.message_skeleton
 2026_10_27_v6x_ch1_tool_history.py         # sanitize_tool_history 扩展 deepseek_official=1 (ch1 缺失结果/空 assistant 400 清洗)
+2026_12_09_v6x_retire_tier_code.py         # 退役 tier:code 代码专用组 (现役成员软删 + 未闭环的移出建议闭环 + 删组; 幂等)
 ```
 
 > 生产环境（生产 VM）只跑幂等 migration，**不要**跑 `seed_model_groups.py` /
@@ -200,13 +201,13 @@ python -m pytest tests/ -v | tail -3
 
 # 6. e2e
 KEY=$(grep ^AIMC_API_KEY= .env | cut -d= -f2)
-for m in tier:flagship tier:strong tier:balanced tier:light tier:code; do
+for m in tier:flagship tier:strong tier:balanced tier:light; do
   STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:18080/v1/chat/completions \
     -H "Content-Type: application/json" -H "Authorization: Bearer $KEY" \
     -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":3}")
   echo "[$m] HTTP=$STATUS"
 done
-# 期望: 5 行 200
+# 期望: 4 行 200 (tier:code 已于 2026-12-09 退役)
 ```
 
 ## 4. 单个 migration 的 --dry-run / --apply

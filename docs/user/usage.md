@@ -80,7 +80,10 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 | `tier:light` | qwen3-8b(100), qwen3.5-4b(110), glm-4.7-flash(130)（免费） | 轻量 |
 | `tier:vision` | minimax-m3.1-flash(90), glm-5.3-flash(100), deepseek-flash(120) | 多模态视觉 |
 | `tier:vision-light` | glm-4.6v-flash(100), sensenova-6.8-flash-lite(105), minimax-m3(110) | 轻量视觉免费兜底 |
-| `tier:code` | kimi-k2.7-code(100), qwen3-coder-30b-a3b-instruct(105)（特化代码模型） | 代码 |
+
+> `tier:code`（代码专用组）已于 2026-12-09 退役：生产全历史仅 69 次调用且止于 2026-09-12。
+> 两个代码模型 `kimi-k2.7-code` / `qwen3-coder-30b-a3b-instruct` 的 registry 行与价行保留，
+> 仍可按精确模型名直接调用，只是不再参与组路由。
 
 > minimax-m3.1-flash 的跨组位次是**有意策展**（2026-10-21 用户拍板）：tier:vision(90) 主力 /
 > tier:strong(125) 后备，勿按"同模型位次应一致"或 GA 时的 strong(100) 旧档"修复"。
@@ -88,7 +91,7 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 视觉请求 fallback 链：`tier:vision → tier:vision-light → tier:light`（V6.0 起）。
 注意：vision 组成员均为多模态，纯文本请求会被 P0-3 规则跳过并沿 fallback 落到下游文本组——测 vision 组自身请带图。
 
-组准入规则（V6.17d 单一事实源 `gateway/group_rules.py`，路由与看板候选同源）：视觉组只收多模态/视觉模型（require_vision），代码组只收 `code_specialized` 特化模型（组能力约束）；看板「加成员」候选即按此计算，不会出现"加进去但路由会跳过"的死成员。
+组准入规则（V6.17d 单一事实源 `gateway/group_rules.py`，路由与看板候选同源）：视觉组只收多模态/视觉模型（require_vision）；自定义组可在组定义里用 `capabilities` 约束成员（必须是模型能力的子集）。看板「加成员」候选即按此计算，不会出现"加进去但路由会跳过"的死成员。
 
 **示例**：
 

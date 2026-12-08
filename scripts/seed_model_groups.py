@@ -7,13 +7,16 @@ specialized/auto_group/group_priorities)。本脚本会整表清空组/成员
 (冲掉策展审计史)，且组定义落后生产 (tier:light 曾是 T3 过滤会把
 T4 成员全跳过致 503)。组定义与成员以 db/seed_default.py +
 channels_catalog.py 为准；本文件仅留档历史形态。
+2026-12-09: tier:code (代码专用组) 退役 — 生产全历史仅 69 次调用且止于
+2026-09-12。本文件的 tier:code 组/成员行同步移除 (reset_db.py 仍会调本脚本,
+留着会把已退役的组重建回来)。
 
 V4.6.4 重设计 (post-merge):
 - 6 个 tier group: flagship / strong / balanced / light / vision / code
 - 删 scene:code (450499c 删了, 不重建) - 改用 tier:code 统一
 - 删 scene:free (跟 tier:light 100% 成员重叠, 二选一)
 - tier:vision require_vision=1, fallback 到 tier:strong
-- tier:code 替代 scene:code, fallback 到 tier:balanced
+- tier:code 替代 scene:code, fallback 到 tier:balanced (2026-12-09 退役, 见上)
 
 设计:
 - group_id 用 "tier:" 前缀统一 (跟 tier:flagship/strong/balanced/light 一套)
@@ -39,11 +42,11 @@ Fallback chain:
 - tier:balanced -> tier:light
 - tier:vision   -> tier:vision-light -> tier:light   (V6.0: 不再直接跳文本组)
 - tier:vision-light -> tier:light                    (V6.0 新增)
-- tier:code     -> tier:balanced
 - tier:light    -> NULL (终极兜底)
 
-规模: 7 group + 24 group_member
-(V6.0: flagship 3 / strong 3 / balanced 3 / light 4 / vision 2 / vision-light 5 / code 4)
+规模: 6 group + 20 group_member
+(V6.0: flagship 3 / strong 3 / balanced 2 / light 4 / vision 3 / vision-light 5;
+ 2026-12-09 退役 code 3)
 """
 
 import asyncio
@@ -100,17 +103,11 @@ GROUPS = [
         # fallback → tier:light: 视觉轻量组全灭时落轻量文本组 (有损但保响应)
         "tier:vision-light", "轻量视觉组", None, None, 0, 1, "cheapest", "tier:light", 26,
     ),
-    (
-        # tier:code: 代码专用 (替代 scene:code, 统一 tier: 前缀)
-        # V5.0: tier T2 -> NULL, capabilities 撤掉 — 精确 tier 过滤 (router.py:1310)
-        # 把 T1 成员 (minimax-m2.7 / deepseek-v4-flash) 全判死, ["code"] caps 过滤
-        # 把 deepseek-v3.2 (仅 ["general"]) 判死, 组内只剩 glm-5.3-flash 在工作。
-        # 组成员本来就是人工精选的代码模型, 过滤器只添乱, 不如不限。
-        "tier:code", "代码专用组", None, None, 0, 0, "cheapest", "tier:balanced", 50,
-    ),
     # 注意: scene:code 和 scene:free 已删除 (V4.6.4)
     # - scene:code 跟 tier:code 行为一样, 用 tier: 前缀统一
     # - scene:free 跟 tier:light 100% 成员重叠, 选择 tier:light
+    # 注意: tier:code (代码专用组) 已删除 (2026-12-09) — 长期零调用, 代码模型
+    # 改为 registry 保留行仅直接路由 (channels_catalog auto_group=False)
 ]
 
 
@@ -158,7 +155,7 @@ GROUP_MEMBERS = [
     # + sensenova-6.8-flash-lite (T2, 公测免费, 256K ctx)
     # + minimax-m3 (V5.1: T2 降档后入组, TokenPlanMax 年度额度管饱;
     #   fallback 链 flagship→strong→balanced 使其成为全链安全网)
-    # 注: glm-5.3-flash 不进 balanced — 保持 strong(+code) 双锚定即可,
+    # 注: glm-5.3-flash 不进 balanced — 保持 strong 锚定即可,
     # 再进 balanced 会把主力组流量灌进 Lite 周池
     ("tier:balanced", "sensenova-6.8-flash-lite", 100, 1.0, None, "manual"),
     ("tier:balanced", "minimax-m3",               110, 1.0, None, "manual"),
@@ -203,15 +200,11 @@ GROUP_MEMBERS = [
     ("tier:vision-light", "qwen3-vl-30b-a3b-thinking", 130, 1.0, None, "manual"),
     ("tier:vision-light", "qwen3-vl-8b-instruct",      140, 1.0, None, "manual"),
 
-    # ========== tier:code (T2 代码专用, 替代 scene:code) ==========
-    # minimax-m2.7 (T1 代码主力) + deepseek-v3.2
-    # + glm-5.3-flash (V4.9.7: bigmodel coding plan Lite, 含 code cap, 兜底)
-    ("tier:code", "minimax-m2.7",        100, 1.0, None, "manual"),
-    ("tier:code", "deepseek-v3.2",       120, 1.0, None, "manual"),
-    ("tier:code", "glm-5.3-flash",       130, 1.0, None, "manual"),
-    # deepseek-v4-flash 出组 (2026-09-28 intel_auto, 同 tier:strong — 见上)
-
-    # ========== 删的 group (历史, V4.6.4 不再 seed) ==========
+    # ========== 删的 group (历史, 不再 seed) ==========
+    # - tier:code (2026-12-09 退役): 原 minimax-m2.7(100) / deepseek-v3.2(120) /
+    #   glm-5.3-flash(130), 生产现役成员改由 kimi-k2.7-code / qwen3-coder 承担后
+    #   长期零调用; 组与其成员行一并移除 (存量库见
+    #   db/migrations/2026_12_09_v6x_retire_tier_code.py)
     # - scene:code: 跟 tier:code 行为一样, 统一 tier: 前缀
     # - scene:free: 跟 tier:light 100% 成员重叠, 二选一保留 tier:light
 ]
