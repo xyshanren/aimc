@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 from datetime import datetime
@@ -49,10 +50,32 @@ from db.models import (
 logger = logging.getLogger(__name__)
 
 
+def _remove_target_group(s: ModelChangeSuggestion) -> str | None:
+    """remove_from_group 的目标组: suggested_value → based_on.group_id → current_value
+
+    P3 用量回流的早期行 (2026-12-08 及之前) 只把组名写在 based_on/current_value,
+    suggested_value 留空 — 只认 suggested_value 会查不到组而静默 SKIP。
+    """
+    if s.suggested_value:
+        return s.suggested_value
+    if s.based_on:
+        try:
+            gid = json.loads(s.based_on).get("group_id")
+        except (TypeError, ValueError, AttributeError):
+            gid = None
+        if gid:
+            return gid
+    return s.current_value or None
+
+
 async def apply_model_suggestion(
     session: AsyncSession, s: ModelChangeSuggestion, apply: bool
 ) -> str:
-    """应用单 model 建议, 返回结果描述"""
+    """应用单 model 建议, 返回结果描述
+
+    ⚠️ 返回值以 "SKIP" 开头 = **什么都没改** (组不存在 / 非活跃成员 / 未知类型),
+    调用方不得把该建议标成 applied —— 否则成员没出组, 下轮回流又生成同一条建议。
+    """
     if s.change_type == "tier_change":
         if apply:
             await session.execute(
@@ -94,15 +117,16 @@ async def apply_model_suggestion(
         return f"INSERT model_group_members(group='{s.suggested_value}', model='{s.model_id}')"
 
     elif s.change_type == "remove_from_group":
+        gid = _remove_target_group(s)
         g = (await session.execute(
-            select(ModelGroup).where(ModelGroup.group_id == s.suggested_value)
-        )).scalars().first()
+            select(ModelGroup).where(ModelGroup.group_id == gid)
+        )).scalars().first() if gid else None
         if not g:
-            return f"SKIP: group '{s.suggested_value}' 不存在"
+            return f"SKIP: group '{gid}' 不存在"
         if apply:
             # 2026-10-12 fix: 同 add_to_group — member.group_id 是 TEXT 组名,
             # 之前 == g.id 永不命中, 批准后 apply 实际静默 SKIP
-            await session.execute(
+            result = await session.execute(
                 update(ModelGroupMember)
                 .where(
                     ModelGroupMember.group_id == g.group_id,
@@ -112,7 +136,10 @@ async def apply_model_suggestion(
                 .values(is_active=0, removed_at=datetime.now(),
                         removed_reason="suggestion_applied", removed_by="apply_suggestions.py")
             )
-        return f"UPDATE model_group_members SET is_active=0 WHERE group='{s.suggested_value}' AND model='{s.model_id}'"
+            if not result.rowcount:
+                return (f"SKIP: '{s.model_id}' 不是组 '{g.group_id}' 的活跃成员"
+                        f" (可能已被其他建议移出)")
+        return f"UPDATE model_group_members SET is_active=0 WHERE group='{g.group_id}' AND model='{s.model_id}'"
 
     return f"SKIP: 未知 change_type='{s.change_type}'"
 
@@ -219,6 +246,11 @@ async def main():
                 cmd = await apply_model_suggestion(session, s, apply)
                 logger.info(f"  [{s.id}] {s.model_id} ({s.change_type}, conf={s.confidence:.2f}): {cmd}")
                 sqls.append(cmd)
+                if cmd.startswith("SKIP"):
+                    continue  # 什么都没改 — 保持 approved, 不标 applied
+                if apply:
+                    s.applied_at = datetime.now()
+                    s.status = "applied"
                 n_model += 1
 
         if args.type in ("group",):
@@ -235,22 +267,16 @@ async def main():
                 for cmd in cmds:
                     logger.info(f"  [{s.id}] {s.group_id} ({s.change_type}, conf={s.confidence:.2f}): {cmd}")
                     sqls.append(cmd)
+                if cmds and all(cmd.startswith("SKIP") for cmd in cmds):
+                    continue  # 整条 SKIP — 保持 approved
+                if apply:
+                    s.applied_at = datetime.now()
+                    s.status = "applied"
                 n_group += 1
 
         if apply and (n_model or n_group):
-            # 写 applied_at
-            if n_model:
-                await session.execute(
-                    update(ModelChangeSuggestion)
-                    .where(ModelChangeSuggestion.status == "approved")
-                    .values(applied_at=datetime.now(), status="applied")
-                )
-            if n_group:
-                await session.execute(
-                    update(GroupChangeSuggestion)
-                    .where(GroupChangeSuggestion.status == "approved")
-                    .values(applied_at=datetime.now(), status="applied")
-                )
+            # 只标真正改了库的行 (上面逐条赋值)。原实现整表 approved→applied,
+            # 被 SKIP 的建议也标 applied → 成员没出组却显示"已应用"
             await session.commit()
             logger.info(f"[OK] apply 完成: {n_model} model + {n_group} group")
         elif not apply and sqls:

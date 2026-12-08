@@ -266,6 +266,11 @@ def test_rule_remove_dead_member_and_fresh_guard():
     models = {h.model for h in remove}
     assert "m-dead" in models
     assert "m-fresh" not in models, "刚入组的新模型不应被判死成员"
+    # suggested_value 必须带组名 (apply_suggestions 据此找组; 留空 = 应用时 SKIP
+    # 却被标 applied → 批准/应用完下周又出现同一条建议, 2026-12-09 修)
+    dead = [h for h in remove if h.model == "m-dead"]
+    assert dead[0].suggested_value == "tier:strong"
+    assert dead[0].current_value == "tier:strong"
     # 30d 内有用量 → 不移出
     hits2 = apply_rules({}, ctx, alive_models={"m-dead"})
     assert "m-dead" not in {h.model for h in hits2 if h.change_type == "remove_from_group"}

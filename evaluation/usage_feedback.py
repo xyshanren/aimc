@@ -343,9 +343,11 @@ def apply_rules(stats: dict[str, UsageStats], ctx: MembershipCtx,
             since = ctx.member_since.get((model, gid))
             if since and datetime.now() - since < timedelta(days=MIN_MEMBER_AGE_DAYS):
                 continue
+            # suggested_value 必须带组名 (与 suggest_changes / model_absence 同形):
+            # 应用器按它找目标组 — 留空的旧行曾 SKIP 却被标 applied (2026-12-09 修)
             hits.append(RuleHit(
                 model=model, change_type="remove_from_group",
-                suggested_value="", current_value=gid,
+                suggested_value=gid, current_value=gid,
                 reason=f"{DEAD_DAYS}d 无任何用量, 仍是 {gid} 活跃成员 → 建议移出",
                 confidence=0.5,
                 based_on={"source": SOURCE_TAG, "group_id": gid, "dead_days": DEAD_DAYS}))

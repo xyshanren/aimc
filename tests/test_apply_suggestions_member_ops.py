@@ -120,6 +120,95 @@ def test_add_to_group_applies():
     print("  [OK] add_to_group apply=True 新行 group_id=TEXT 组名")
 
 
+def test_remove_from_group_legacy_row_uses_based_on_group():
+    """P3 用量回流早期行 (2026-12-08 及之前): suggested_value 留空, 组名只在
+    based_on.group_id / current_value —— 修复前查 group '' 不存在 → SKIP, 却被
+    apply-all 标 applied (成员没出组, 下周又生成同一条建议)"""
+    async def run():
+        session = await _make_session()
+        await _seed(session)
+        import json
+
+        from db.models import ModelChangeSuggestion
+        from scripts.apply_suggestions import apply_model_suggestion
+
+        s = ModelChangeSuggestion(
+            model_id="glm-5.2", change_type="remove_from_group",
+            suggested_value="", current_value="tier:strong",
+            based_on=json.dumps({"source": "usage_feedback", "group_id": "tier:strong"}),
+            status="approved", confidence=0.5,
+        )
+        msg = await apply_model_suggestion(session, s, apply=True)
+        await session.commit()
+
+        assert "SKIP" not in msg, "遗留空 suggested_value 行应按 based_on 组名应用"
+        from sqlalchemy import select
+        from db.models import ModelGroupMember
+        m = (await session.execute(
+            select(ModelGroupMember).where(
+                ModelGroupMember.group_id == "tier:strong",
+                ModelGroupMember.model_id == "glm-5.2",
+            )
+        )).scalar_one()
+        assert m.is_active == 0, "apply 后组员应软删"
+
+    asyncio.run(run())
+    print("  [OK] remove_from_group 空 suggested_value 行按 based_on 组名应用")
+
+
+def test_remove_from_group_not_active_member_returns_skip():
+    """模型不是该组活跃成员 → 返回 SKIP (调用方据此不标 applied), 且不误伤其他成员"""
+    async def run():
+        session = await _make_session()
+        await _seed(session)
+        from db.models import ModelChangeSuggestion
+        from scripts.apply_suggestions import apply_model_suggestion
+
+        s = ModelChangeSuggestion(
+            model_id="not-a-member", change_type="remove_from_group",
+            suggested_value="tier:strong", status="approved", confidence=0.5,
+        )
+        msg = await apply_model_suggestion(session, s, apply=True)
+        await session.commit()
+
+        assert msg.startswith("SKIP"), "非活跃成员应返回 SKIP"
+        from sqlalchemy import select
+        from db.models import ModelGroupMember
+        m = (await session.execute(
+            select(ModelGroupMember).where(
+                ModelGroupMember.model_id == "glm-5.2",
+            )
+        )).scalar_one()
+        assert m.is_active == 1, "SKIP 不应动库"
+
+    asyncio.run(run())
+    print("  [OK] remove_from_group 非活跃成员返回 SKIP 且不动库")
+
+
+def test_remove_target_group_fallback_order():
+    """目标组解析: suggested_value → based_on.group_id → current_value → None"""
+    import json
+    import types
+
+    from scripts.apply_suggestions import _remove_target_group
+
+    def _s(suggested=None, based_on=None, current=None):
+        return types.SimpleNamespace(
+            suggested_value=suggested,
+            based_on=json.dumps(based_on) if based_on is not None else None,
+            current_value=current,
+        )
+
+    assert _remove_target_group(_s("tier:strong", {"group_id": "tier:light"}, "x")) == "tier:strong"
+    assert _remove_target_group(_s("", {"group_id": "tier:light"}, "tier:light")) == "tier:light"
+    assert _remove_target_group(_s(None, None, "tier:light")) == "tier:light"
+    assert _remove_target_group(_s(None, {"dead_days": 30}, None)) is None
+    assert _remove_target_group(types.SimpleNamespace(
+        suggested_value="", based_on="not-json", current_value="")) is None
+
+    print("  [OK] _remove_target_group 兜底顺序正确")
+
+
 def test_dry_run_no_mutation():
     """apply=False 只返回描述不动库"""
     async def run():
@@ -151,4 +240,7 @@ if __name__ == "__main__":
     test_remove_from_group_applies()
     test_add_to_group_applies()
     test_dry_run_no_mutation()
-    print("3 tests passed")
+    test_remove_from_group_legacy_row_uses_based_on_group()
+    test_remove_from_group_not_active_member_returns_skip()
+    test_remove_target_group_fallback_order()
+    print("6 tests passed")

@@ -495,7 +495,7 @@ function renderRegistryGroups(container) {
 // 与路由层同源 (gateway/group_rules.group_runtime_accepts):
 //   tier 精确匹配 / capabilities 子集 / min_context / require_vision(视觉组只收多模态)
 //   + 策展 tier 白名单 (旗舰/主力=[T0,T1] 均衡=[T2] 轻量=[T3,T4]
-//     视觉=[T0,T1] 轻量视觉=[T2,T3,T4] 代码组不限档但要求代码特化)
+//     视觉=[T0,T1] 轻量视觉=[T2,T3,T4]; 未登记的自定义组不限档)
 // 前端不再硬编码规则 —— 组定义改了这里自动跟着改, 也不会选到"路由会跳过"的死成员。
 function populateMemberDropdowns(groups) {
     document.querySelectorAll('.ob-add-member').forEach(sel => {
@@ -1236,50 +1236,85 @@ function renderCrossSource(container) {
 // 指向不存在的 df-* / cache-* / sg-* IDs, 现役实现为 loadJobsHealth (含新鲜度) /
 // loadCacheStatsList / loadSuggestionsList (见下方)。
 // 方案A (2026-08-14): 模型分组建议 — 批准/拒绝/一键应用动作保留, 列表由 loadSuggestionsList 渲染
+// 2026-12-09: 三处修复 — ① fetch 异常原先静默吞掉 (如服务重启窗口内点按钮会"没反应",
+// 看起来像批准了其实没发出去) → 显式 alert; ② 动作后同步刷顶栏 badge (原先等 30s 轮询);
+// ③ alert 说明两步流程: 批准只改状态, 「一键应用已批准」才真正改库
 async function approveSuggestion(type, id) {
     if (!confirm(`批准此建议? (类型=${type}, id=${id})\n批准后下次 "一键应用" 会真正改 db`)) return;
-    const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/approve`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({reviewed_by: 'dashboard_user'}),
-    });
-    if (resp.ok) {
-        alert('已批准');
-        loadSuggestionsList();
-    } else {
-        alert('失败: ' + resp.statusText);
+    try {
+        const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/approve`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({reviewed_by: 'dashboard_user'}),
+        });
+        if (resp.ok) {
+            alert('已批准 (待应用) — 点「一键应用已批准」后才会真正改库');
+            loadSuggestionsList();
+            refreshBadges();
+        } else {
+            alert('失败: ' + resp.statusText);
+        }
+    } catch (e) {
+        alert('批准失败 (请求未发出/网络异常, 建议未变): ' + e);
     }
 }
 
 async function rejectSuggestion(type, id) {
     if (!confirm(`拒绝此建议? (类型=${type}, id=${id})`)) return;
-    const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/reject`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({reviewed_by: 'dashboard_user'}),
-    });
-    if (resp.ok) {
-        alert('已拒绝');
-        loadSuggestionsList();
-    } else {
-        alert('失败: ' + resp.statusText);
+    try {
+        const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/reject`, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({reviewed_by: 'dashboard_user'}),
+        });
+        if (resp.ok) {
+            alert('已拒绝');
+            loadSuggestionsList();
+            refreshBadges();
+        } else {
+            alert('失败: ' + resp.statusText);
+        }
+    } catch (e) {
+        alert('拒绝失败 (请求未发出/网络异常, 建议未变): ' + e);
     }
 }
 
 async function applyAllSuggestions() {
     if (!confirm('一键应用所有已批准建议?\n\n此操作会直接改 db (tier / group_member), 不可逆\n\n建议先 review 列表再 apply')) return;
-    const resp = await authFetch('/dashboard/api/suggestions/apply-all', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({min_confidence: 0.0, reviewed_by: 'dashboard_user'}),
-    });
-    if (resp.ok) {
+    try {
+        const resp = await authFetch('/dashboard/api/suggestions/apply-all', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({min_confidence: 0.0, reviewed_by: 'dashboard_user'}),
+        });
+        if (!resp.ok) { alert('失败: ' + resp.statusText); return; }
         const data = await resp.json();
-        alert(`应用完成:\nmodel: ${data.applied_model}\ngroup: ${data.applied_group}\nerrors: ${data.errors.length}`);
+        const errors = data.errors || [];
+        const skipped = (data.skipped || []).map(x => String(x).replace(/^(model|group) \d+: /, ''));
+        const lines = [`model: ${data.applied_model}`, `group: ${data.applied_group}`];
+        if (skipped.length) {
+            // SKIP = 后端什么都没改 (组已不存在/已非活跃成员), 建议保持"已批准"待人工处理
+            lines.push(`未应用 (保持已批准): ${skipped.length}`, ...skipped.map(x => '  - ' + x));
+        }
+        lines.push(`errors: ${errors.length}`, ...errors.map(x => '  - ' + x));
+        if (!data.applied_model && !data.applied_group && !skipped.length && !errors.length) {
+            lines.push('', '没有"已批准"的建议 — 列表里的都是待审(pending), 需先逐条点「批准」');
+        }
+        alert('应用完成:\n' + lines.join('\n'));
         loadSuggestionsList();
-    } else {
-        alert('失败: ' + resp.statusText);
+        refreshBadges();
+    } catch (e) {
+        alert('应用失败 (请求未发出/网络异常, 库未改): ' + e);
     }
+}
+
+// 建议的"变更"一行: current → suggested; 入组/移出组只显示目标组
+function _suggestionChangeText(s) {
+    if (s.change_type === 'remove_from_group') return '移出 ' + (s.suggested_value || s.current_value || '—');
+    if (s.change_type === 'add_to_group') return '加入 ' + (s.suggested_value || '—');
+    const cur = s.current_value || '—';
+    const nxt = s.suggested_value || '—';
+    return cur === nxt ? nxt : cur + ' → ' + nxt;
 }
 
 // ============================================================
@@ -1888,11 +1923,16 @@ async function loadCacheStatsList() {
 }
 
 // (d) 新 loadSuggestionsList 渲染 suggestions-list (替代 htmx + 死 ID)
+// 2026-12-09: 每行补"变更 + 原因" (原先只显示 suggested_value — remove_from_group
+// 的组名在 current_value 里, 卡片上完全看不出要移出哪个组); 并提示已批准待应用条数
 async function loadSuggestionsList() {
     try {
-        const resp = await authFetch("/dashboard/api/suggestions?status=pending");
-        if (!resp.ok) return;
-        const data = await resp.json();
+        const [pendResp, apprResp] = await Promise.all([
+            authFetch("/dashboard/api/suggestions?status=pending"),
+            authFetch("/dashboard/api/suggestions?status=approved"),
+        ]);
+        if (!pendResp.ok) return;
+        const data = await pendResp.json();
         const list = document.getElementById("suggestions-list");
         const countEl = document.getElementById("sg-count");
         const model = data.model || [];
@@ -1900,16 +1940,28 @@ async function loadSuggestionsList() {
         const total = model.length + group.length;
         if (countEl) countEl.textContent = total;
         if (!list) return;
-        if (total === 0) {
-            list.innerHTML = '<div class="text-success" style="padding:8px 0;font-size:12px;">✓ 没有待审建议</div>';
-            return;
+        let approved = 0;
+        if (apprResp.ok) {
+            // 已批准的不在 pending 列表里 (不可见) — 给一行提示, 否则看不出"一键应用"有没有对象
+            const ad = await apprResp.json();
+            approved = (ad.model || []).length + (ad.group || []).length;
         }
         let html = '';
+        if (approved > 0) {
+            html += '<div class="text-muted" style="padding:6px 0;font-size:12px;">'
+                 + '另有 <b>' + approved + '</b> 条已批准待应用 → 点「一键应用已批准」生效</div>';
+        }
+        if (total === 0) {
+            html += '<div class="text-success" style="padding:8px 0;font-size:12px;">✓ 没有待审建议</div>';
+            list.innerHTML = html;
+            return;
+        }
         for (const s of model) {
             html += '<div style="padding:8px 0;border-bottom:1px solid var(--border-muted);">';
             html += '<div class="flex gap-sm"><span class="text-mono" style="font-size:12px;">' + esc(s.model_id || '—') + '</span>';
             html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
-            if (s.suggested_value) html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc(s.suggested_value) + '</div>';
+            html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc(_suggestionChangeText(s)) + '</div>';
+            if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
             html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (s.confidence >= 0.7 ? 'confidence-fill-high' : (s.confidence >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (s.confidence * 100) + '%;"></div></div>';
             html += '<div class="flex gap-sm mt-sm">';
             html += '<button class="btn btn-success btn-sm" onclick="approveSuggestion(\'model\', ' + s.id + ')">批准</button>';
@@ -1921,6 +1973,7 @@ async function loadSuggestionsList() {
             html += '<div style="padding:8px 0;border-bottom:1px solid var(--border-muted);">';
             html += '<div class="flex gap-sm"><span class="text-mono" style="font-size:12px;">' + esc(s.group_id || '—') + '</span>';
             html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
+            if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
             html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (s.confidence >= 0.7 ? 'confidence-fill-high' : (s.confidence >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (s.confidence * 100) + '%;"></div></div>';
             html += '<div class="flex gap-sm mt-sm">';
             html += '<button class="btn btn-success btn-sm" onclick="approveSuggestion(\'group\', ' + s.id + ')">批准</button>';
@@ -3282,7 +3335,7 @@ async function loadEvalUsageSuggestions() {
                 + '<td>#' + s.id + '</td>'
                 + '<td><b>' + esc(s.model_id) + '</b></td>'
                 + '<td>' + esc(s.change_type) + '</td>'
-                + '<td>' + esc(s.current_value || '—') + ' → ' + esc(s.suggested_value || '(移出)') + '</td>'
+                + '<td>' + esc(_suggestionChangeText(s)) + '</td>'
                 + '<td>' + (s.confidence !== null && s.confidence !== undefined ? Number(s.confidence).toFixed(2) : '—') + '</td>'
                 + '<td><span class="badge ' + badge + '">' + esc(s.status) + '</span></td>'
                 + '<td style="font-size:12px;max-width:420px">' + esc(s.reason || '') + '</td>'

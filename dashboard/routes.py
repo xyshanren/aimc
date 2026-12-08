@@ -2297,6 +2297,7 @@ async def apply_all_approved_suggestions(
     reviewed_by = body.get("reviewed_by", "dashboard_apply")
 
     n_model = n_group = 0
+    skipped: list[str] = []
     errors = []
 
     m_stmt = (
@@ -2306,7 +2307,13 @@ async def apply_all_approved_suggestions(
     )
     for s in (await session.execute(m_stmt)).scalars().all():
         try:
-            await apply_model_suggestion(session, s, apply=True)
+            result = await apply_model_suggestion(session, s, apply=True)
+            if result.startswith("SKIP"):
+                # 什么都没改 (组已不存在 / 已非活跃成员): 保持 approved 待人工处理。
+                # 2026-12-09 fix: 此前无条件标 applied → 成员没出组却显示"已应用",
+                # 下轮周建议发现它仍是活跃成员又生成同一条 (批准/应用完还在列表里)
+                skipped.append(f"model {s.id}: {result}")
+                continue
             s.applied_at = datetime.now()
             s.status = "applied"
             s.reviewed_by = reviewed_by
@@ -2321,7 +2328,10 @@ async def apply_all_approved_suggestions(
     )
     for s in (await session.execute(g_stmt)).scalars().all():
         try:
-            await apply_group_suggestion(session, s, apply=True)
+            cmds = await apply_group_suggestion(session, s, apply=True)
+            if cmds and all(c.startswith("SKIP") for c in cmds):
+                skipped.append(f"group {s.id}: {cmds[0]}")
+                continue
             s.applied_at = datetime.now()
             s.status = "applied"
             s.reviewed_by = reviewed_by
@@ -2330,10 +2340,16 @@ async def apply_all_approved_suggestions(
             errors.append(f"group {s.id}: {e}")
 
     await session.commit()
+    if n_model or n_group:
+        # 组成员/tier 已改 → 立即刷新路由缓存 (其他配置写端点同款; 不刷则最长
+        # route_refresh_interval 内路由仍按旧成员走, agent 评测建议也会读到旧 tier)
+        from gateway.router import route_engine
+        await route_engine.refresh_cache()
     return {
         "ok": True,
         "applied_model": n_model,
         "applied_group": n_group,
+        "skipped": skipped,
         "errors": errors,
     }
 
