@@ -11,10 +11,12 @@
 # V4.6.4: 剥离请求里的 thinking 相关字段 (个人项目偏好 agent loop 更快)
 # 默认上游 (minimax-m2.7) 即使不传 enable_thinking 也输出 thinking, 吃 token + 加延迟
 # proxy 层在转发前主动剥离这些字段
+# 2026-12-09: 补 "reasoning" (OpenAI Responses / ZCode 顶层 reasoning: {effort: ...})
 THINKING_FIELDS_TO_STRIP = (
     "thinking",
     "enable_thinking",
     "reasoning_effort",
+    "reasoning",
     "extended_thinking",
 )
 
@@ -160,7 +162,7 @@ def _strip_thinking_fields(body_dict: dict) -> dict:
         body_dict: 已解析的 request body (dict)
 
     Returns:
-        新 dict (剥离了 thinking/enable_thinking/reasoning_effort/extended_thinking)
+        新 dict (剥离了 thinking/enable_thinking/reasoning_effort/reasoning/extended_thinking)
 
     Notes:
         - 只剥离顶层字段 (不递归 messages 内部, agent 可能把 reasoning 放 message 里)
@@ -973,7 +975,11 @@ async def forward_request(
             task = _spawn(_write_usage_log(
                 channel_id=channel.get("id"),
                 account_id=channel.get("account_id"),
-                model=actual_model,
+                # 2026-12-09: 走 _resolve_actual_model (优先 _registry_model),
+                # 避免组路由超时把 usage_logs.model 误记为 "tier:flagship"/"tier:strong"
+                model=_resolve_actual_model(
+                    channel, requested_model, fallback_model=actual_model
+                ),
                 input_tokens=0,
                 output_tokens=0,
                 status_code=504,
@@ -1147,6 +1153,7 @@ async def _forward_stream(
         # 到达时刻相对请求开始 (proxy.py forward_request 的 start_time)。
         # 非流式/错误流保持 None; 只记一次。
         first_token_ms: Optional[int] = None
+        stream_timed_out = False
         try:
             # V6.7: status>=400 的错误已在上方缓冲返回, 走到这里的流一律 2xx/3xx,
             # aread()/StreamConsumed 防护随 prebuffered 机制一并移除。
@@ -1163,19 +1170,38 @@ async def _forward_stream(
                 # V4.9.3: 转录全量累积 (截断上限内)
                 if full_buffer is not None:
                     full_buffer.extend(chunk)
+        except httpx.TimeoutException:
+            # 2026-12-09: 流式响应已发头后中途读超时无法 failover, 捕获避免
+            # ASGI 抛出整屏未捕获堆栈, 并计入上游超时突发软降级信号源
+            stream_timed_out = True
+            logger.warning(
+                f"[Stream] 上游流式读超时 (已发响应头, 无法 failover): "
+                f"{channel['name']} ({url})"
+            )
+            try:
+                from gateway.router import route_engine
+                route_engine.record_upstream_timeout(channel.get("name"))
+            except Exception as _e:
+                logger.warning(f"流式超时计数失败 (非致命): {_e}")
         finally:
             _release_concurrent_once()
             await response.aclose()
             await client.aclose()
             latency_ms = int((time.time() - start_time) * 1000)
+            effective_status = 504 if stream_timed_out else response.status_code
             logger.info(
-                f"[Stream] {channel['name']} -> {response.status_code} ({latency_ms}ms)"
+                f"[Stream] {channel['name']} -> {effective_status} ({latency_ms}ms)"
             )
             # P0-1: 从尾部缓冲提取 usage 并记录 (不阻塞, fire-and-forget)
             try:
                 _schedule_stream_usage_log(
-                    channel, response.status_code, latency_ms,
-                    requested_model, bytes(tail_buffer), caller_id, caller_key_id,
+                    channel,
+                    effective_status,
+                    latency_ms,
+                    requested_model,
+                    b"Upstream stream read timeout" if stream_timed_out else bytes(tail_buffer),
+                    caller_id,
+                    caller_key_id,
                     first_token_ms=first_token_ms,
                     failed_channels=failed_channels,
                 )

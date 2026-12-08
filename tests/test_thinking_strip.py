@@ -34,6 +34,13 @@ class TestStripThinking:
         out = _strip_thinking_fields(body)
         assert "reasoning_effort" not in out
 
+    def test_strips_reasoning(self):
+        """2026-12-09: ZCode / OpenAI Responses 顶层 reasoning: {effort: ...} 同步剥离"""
+        body = {"model": "m", "reasoning": {"effort": "none"}, "messages": []}
+        out = _strip_thinking_fields(body)
+        assert "reasoning" not in out
+        assert out["model"] == "m"
+
     def test_strips_extended_thinking(self):
         body = {"model": "m", "extended_thinking": True}
         out = _strip_thinking_fields(body)
@@ -45,12 +52,14 @@ class TestStripThinking:
             "thinking": {"type": "enabled"},
             "enable_thinking": True,
             "reasoning_effort": "high",
+            "reasoning": {"effort": "high"},
             "extended_thinking": {"budget": 2000},
         }
         out = _strip_thinking_fields(body)
         assert "thinking" not in out
         assert "enable_thinking" not in out
         assert "reasoning_effort" not in out
+        assert "reasoning" not in out
         assert "extended_thinking" not in out
 
     def test_no_thinking_fields_no_op(self):

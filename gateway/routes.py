@@ -365,7 +365,11 @@ async def chat_completions(request: Request):
                 if not allowed:
                     from gateway.cooldown import cooldown_manager
                     from gateway.error_classifier import ErrorCategory, ErrorInfo
-                    from gateway.proxy import _write_usage_log
+                    from gateway.proxy import (
+                        _extract_group_id,
+                        _resolve_actual_model,
+                        _write_usage_log,
+                    )
                     _quota_info = ErrorInfo(
                         category=ErrorCategory.QUOTA_EXHAUSTED,
                         error_code=None,
@@ -397,12 +401,15 @@ async def chat_completions(request: Request):
                         f"quota-hop 不烧预算 (累计 {total_hops}/{_hard_hop_cap} 跳)"
                     )
                     # 失败落库 — 旧行为此路径无 usage_logs 行, 看板完全不可见
+                    # 2026-12-09: 解析实际模型名 + 组名, 避免组路由配额拒绝把 model 记为 tier:xxx
                     await _write_usage_log(
-                        channel["id"], channel["account_id"], model,
+                        channel["id"],
+                        channel["account_id"],
+                        _resolve_actual_model(channel, model),
                         input_tokens=0, output_tokens=0,
                         status_code=429,
                         latency_ms=int((time.time() - _req_start) * 1000),
-                        group_id=channel.get("_group_id"),
+                        group_id=_extract_group_id(model),
                         caller_id=caller_id,
                         caller_key_id=caller_key_id,
                         error_msg=reason[:500],
@@ -448,10 +455,15 @@ async def chat_completions(request: Request):
                         )
 
         # 透传请求到上游 (Phase 2.5: 传 requested_model 用于响应头 X-AIMC-Actual-Model)
-        # V4.6.4: 传 channel._actual_model 作为 actual_model
+        # V4.6.4/V4.6.5: 组路由优先取 _registry_model (router 注入, 仅限组路由避免共享 dict 残留污染)
         # V4.8: 传 caller_id (从 request.state, middleware 设的) 到 usage_logs
         # V4.8.1: 传 caller_key_id (api_keys.id) 到 usage_logs.key_id (多 key label 下钻)
-        actual_model = channel.get("_actual_model") or model
+        _is_group_req = model.startswith(("tier:", "scene:"))
+        actual_model = (
+            (channel.get("_registry_model") or channel.get("_actual_model"))
+            if _is_group_req
+            else None
+        ) or model
         response = await forward_request(
             channel, body, request.headers,
             requested_model=model,

@@ -232,3 +232,202 @@ class TestProxyTimeoutLogging:
             route_engine._burst_demote_until = saved_until
         # 断言之外的卫生断言: 恢复后计数状态回到测试前
         assert route_engine._timeout_events is saved_events
+
+    def test_timeout_group_route_logs_registry_model(self, monkeypatch):
+        """2026-12-09 回归: 组路由超时落库必须记录 _registry_model, 不能记成 tier:flagship"""
+        import asyncio
+        import json
+        import httpx
+        import gateway.proxy as proxy_mod
+        from gateway.router import route_engine
+
+        def handler(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        transport = httpx.MockTransport(handler)
+        orig_client = httpx.AsyncClient
+        httpx.AsyncClient = lambda *a, **kw: orig_client(transport=transport, *a, **kw)
+
+        captured = []
+
+        async def fake_write(**kw):
+            captured.append(kw)
+
+        monkeypatch.setattr(proxy_mod, "_write_usage_log", fake_write)
+
+        saved_events = route_engine._timeout_events
+        saved_until = dict(route_engine._burst_demote_until)
+        route_engine._timeout_events = {}
+        route_engine._burst_demote_until = {}
+        try:
+            channel = {
+                "id": 8, "account_id": 12, "name": "taotoken_coding",
+                "account_name": "taotoken_02", "api_key": "test-key",
+                "base_url": "https://mock.test/v1", "provider_type": "official",
+                "_registry_model": "deepseek-flash",
+                "_channel_model": "deepseek-flash",
+                "_group_id": "tier:flagship",
+            }
+            body = json.dumps({
+                "model": "tier:flagship",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": False,
+            }).encode()
+
+            resp = asyncio.run(proxy_mod.forward_request(
+                channel, body, {},
+                requested_model="tier:flagship", actual_model="tier:flagship",
+                caller_id=1, caller_key_id=5,
+                failed_channels=None,
+            ))
+
+            assert resp.status_code == 504
+            assert len(captured) == 1
+            row = captured[0]
+            assert row["model"] == "deepseek-flash"
+            assert row["group_id"] == "tier:flagship"
+            assert row["status_code"] == 504
+            assert row["error_type"] == "upstream_5xx"
+        finally:
+            httpx.AsyncClient = orig_client
+            route_engine._timeout_events = saved_events
+            route_engine._burst_demote_until = saved_until
+
+    def test_timeout_exact_route_ignores_stale_registry_model(self, monkeypatch):
+        """精确路由超时时忽略共享 channel dict 上残留的 _registry_model"""
+        import asyncio
+        import json
+        import httpx
+        import gateway.proxy as proxy_mod
+        from gateway.router import route_engine
+
+        def handler(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        transport = httpx.MockTransport(handler)
+        orig_client = httpx.AsyncClient
+        httpx.AsyncClient = lambda *a, **kw: orig_client(transport=transport, *a, **kw)
+
+        captured = []
+
+        async def fake_write(**kw):
+            captured.append(kw)
+
+        monkeypatch.setattr(proxy_mod, "_write_usage_log", fake_write)
+
+        saved_events = route_engine._timeout_events
+        saved_until = dict(route_engine._burst_demote_until)
+        route_engine._timeout_events = {}
+        route_engine._burst_demote_until = {}
+        try:
+            channel = {
+                "id": 6, "account_id": 6, "name": "minimax_compat",
+                "account_name": "minimax_01", "api_key": "test-key",
+                "base_url": "https://mock.test/v1", "provider_type": "official",
+                "_registry_model": "minimax-m4",  # 上一次组路由残留
+                "_channel_model": "minimax-m3",
+            }
+            body = json.dumps({
+                "model": "minimax-m3",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": False,
+            }).encode()
+
+            resp = asyncio.run(proxy_mod.forward_request(
+                channel, body, {},
+                requested_model="minimax-m3", actual_model="minimax-m3",
+                caller_id=1, caller_key_id=5,
+                failed_channels=None,
+            ))
+
+            assert resp.status_code == 504
+            assert len(captured) == 1
+            assert captured[0]["model"] == "minimax-m3"
+            assert captured[0]["group_id"] is None
+        finally:
+            httpx.AsyncClient = orig_client
+            route_engine._timeout_events = saved_events
+            route_engine._burst_demote_until = saved_until
+
+    def test_stream_midflight_read_timeout_handled_and_logged(self, monkeypatch):
+        """2026-12-09: 流式发头后中途 ReadTimeout 不抛未捕获异常, 记 504 + 超时信号"""
+        import asyncio
+        import json
+        import httpx
+        import gateway.proxy as proxy_mod
+        from gateway.router import route_engine
+
+        class _TimeoutMidStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+                raise httpx.ReadTimeout("stream stalled")
+
+            async def aclose(self):
+                pass
+
+        def handler(request):
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                stream=_TimeoutMidStream(),
+            )
+
+        transport = httpx.MockTransport(handler)
+        orig_client = httpx.AsyncClient
+        httpx.AsyncClient = lambda *a, **kw: orig_client(transport=transport, *a, **kw)
+
+        captured = []
+
+        async def fake_write(**kw):
+            captured.append(kw)
+
+        monkeypatch.setattr(proxy_mod, "_write_usage_log", fake_write)
+
+        saved_events = route_engine._timeout_events
+        saved_until = dict(route_engine._burst_demote_until)
+        route_engine._timeout_events = {}
+        route_engine._burst_demote_until = {}
+        try:
+            channel = {
+                "id": 8, "account_id": 12, "name": "taotoken_coding",
+                "account_name": "taotoken_02", "api_key": "test-key",
+                "base_url": "https://mock.test/v1", "provider_type": "official",
+                "_registry_model": "glm-5.3-flash",
+                "_channel_model": "glm-5.3-flash",
+                "_group_id": "tier:strong",
+            }
+            body = json.dumps({
+                "model": "tier:strong",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            }).encode()
+
+            async def _run():
+                resp = await proxy_mod.forward_request(
+                    channel, body, {},
+                    requested_model="tier:strong", actual_model="glm-5.3-flash",
+                    caller_id=1, caller_key_id=5,
+                    failed_channels=None,
+                )
+                chunks = []
+                async for c in resp.body_iterator:
+                    chunks.append(c)
+                # 让 fire-and-forget 的 _write_usage_log 任务执行完
+                await asyncio.sleep(0)
+                return resp.status_code, chunks
+
+            status, chunks = asyncio.run(_run())
+            assert status == 200
+            assert len(chunks) == 1
+            assert b"hi" in chunks[0]
+            assert len(route_engine._timeout_events.get("taotoken_coding", [])) == 1
+            assert len(captured) == 1
+            row = captured[0]
+            assert row["status_code"] == 504
+            assert row["error_type"] == "upstream_5xx"
+            assert row["model"] == "glm-5.3-flash"
+            assert row["group_id"] == "tier:strong"
+        finally:
+            httpx.AsyncClient = orig_client
+            route_engine._timeout_events = saved_events
+            route_engine._burst_demote_until = saved_until
