@@ -223,11 +223,13 @@ MODEL_REGISTRY = {
     # 2026-12-18 官方换代: sensenova-6.9-flash 上线日日新 Token Plan, 6.8-flash
     # 2026-12-28 下线 (下线前兼容路由重定向到 6.9-flash) → 6.9-flash 顶替其组位次。
     # 规格 = 上游 /v1/models 实测: 输入 text+image, context 1,048,576, max_output 393,216
+    # 2026-12-18 用户拍板: T1 (新一代旗舰性能; 原误改到 6.8-flash-lite 的 T1 已恢复 T2)。
+    # T1 多模态 → tier:strong + tier:vision, 排队尾 (max+5, 不抢现有成员位次)
     "sensenova-6.9-flash": {
-        "tier": "T2", "family": "sensenova", "modality": "multimodal",
+        "tier": "T1", "family": "sensenova", "modality": "multimodal",
         "capabilities": ["general"],
         "context_length": 1048576,
-        "group_priorities": {"tier:balanced": 105, "tier:vision-light": 100},
+        "group_priorities": {"tier:strong": 125, "tier:vision": 125},
     },
     "sensenova-u1.6-lite": {
         "tier": "T2", "family": "sensenova", "modality": "multimodal",

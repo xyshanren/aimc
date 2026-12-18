@@ -85,9 +85,11 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 > 两个代码模型 `kimi-k2.7-code` / `qwen3-coder-30b-a3b-instruct` 的 registry 行与价行保留，
 > 仍可按精确模型名直接调用，只是不再参与组路由。
 
-> sensenova-6.8-flash 在生产**不入组**（catalog 的 `group_priorities` 只对新库种子生效）：
-> 2026-12-09 因 sensenova 免费池持续 429（30 天失败率 95%）软删出 `tier:balanced` / `tier:vision-light`；
-> 官方 2026-12-28 下线，由 `sensenova-6.9-flash` 顶替（2026-12-18 入 registry + 价行，同样只按精确模型名直连）。
+> sensenova 6.x Flash 的生产归属（catalog 的 `group_priorities` 只对新库种子生效）：
+> `sensenova-6.8-flash` 2026-12-09 因 sensenova 免费池持续 429（30 天失败率 95%）软删出 `tier:balanced` / `tier:vision-light`，
+> 官方 2026-12-28 下线，registry 行已删；由 `sensenova-6.9-flash` 顶替（2026-12-18 入 registry + 价行；
+> tier 同日调为 T1，暂不入组、只按精确模型名直连，组归属待测试结果后再定）。
+> `sensenova-6.8-flash-lite` 仍为 T2、`tier:light` 成员。
 
 > minimax-m3.1-flash 的跨组位次是**有意策展**（2026-10-21 用户拍板）：tier:vision(90) 主力 /
 > tier:strong(125) 后备，勿按"同模型位次应一致"或 GA 时的 strong(100) 旧档"修复"。

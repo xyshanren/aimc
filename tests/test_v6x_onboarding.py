@@ -269,6 +269,12 @@ def test_catalog_prices_match_single_source():
     # 2026-12-18 sensenova 换代: 6.9-flash 顶替 6.8-flash (官方 12-28 下线)
     sensenova_ids = {row[0] for row in get_by_key("sensenova")["prices"]}
     assert "sensenova-6.9-flash" in sensenova_ids and "sensenova-6.8-flash" not in sensenova_ids
+    # 2026-12-18 用户拍板: 6.9-flash T1 (T1 多模态只进 strong + vision); lite 保持 T2
+    from channels_catalog import MODEL_REGISTRY
+    lite = MODEL_REGISTRY["sensenova-6.8-flash-lite"]
+    assert lite["tier"] == "T2" and set(lite["group_priorities"]) == {"tier:balanced", "tier:vision-light"}
+    n69 = MODEL_REGISTRY["sensenova-6.9-flash"]
+    assert n69["tier"] == "T1" and set(n69["group_priorities"]) == {"tier:strong", "tier:vision"}
     assert len(CHANNELS) == 11  # 9 可见 + volcengine/hunyuan hidden
     for cfg in CHANNELS:
         assert cfg["env_var"] and cfg["base_url"] and cfg["prices"]
