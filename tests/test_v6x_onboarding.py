@@ -266,6 +266,9 @@ def test_catalog_prices_match_single_source():
 
     assert get_by_key("deepseek")["prices"][0][:3] == ("deepseek-v4-pro", "peak", "工作日09:00-12:00")
     assert get_by_key("taotoken")["prices"][0][0] == "glm-5.3-flash"
+    # 2026-12-18 sensenova 换代: 6.9-flash 顶替 6.8-flash (官方 12-28 下线)
+    sensenova_ids = {row[0] for row in get_by_key("sensenova")["prices"]}
+    assert "sensenova-6.9-flash" in sensenova_ids and "sensenova-6.8-flash" not in sensenova_ids
     assert len(CHANNELS) == 11  # 9 可见 + volcengine/hunyuan hidden
     for cfg in CHANNELS:
         assert cfg["env_var"] and cfg["base_url"] and cfg["prices"]

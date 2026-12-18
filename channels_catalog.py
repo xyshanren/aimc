@@ -220,11 +220,13 @@ MODEL_REGISTRY = {
         "context_length": 131072,
         "group_priorities": {"tier:balanced": 100, "tier:vision-light": 105},
     },
-    # 2026-11-30 对齐生产 (生产价行已有, 11-27 上新入组 T2): catalog 补注册表条目
-    "sensenova-6.8-flash": {
+    # 2026-12-18 官方换代: sensenova-6.9-flash 上线日日新 Token Plan, 6.8-flash
+    # 2026-12-28 下线 (下线前兼容路由重定向到 6.9-flash) → 6.9-flash 顶替其组位次。
+    # 规格 = 上游 /v1/models 实测: 输入 text+image, context 1,048,576, max_output 393,216
+    "sensenova-6.9-flash": {
         "tier": "T2", "family": "sensenova", "modality": "multimodal",
         "capabilities": ["general"],
-        "context_length": 131072,
+        "context_length": 1048576,
         "group_priorities": {"tier:balanced": 105, "tier:vision-light": 100},
     },
     "sensenova-u1.6-lite": {
@@ -291,7 +293,7 @@ CHANNELS = [
                 "5 小时窗口 120,000 积分 + 周窗口 1,200,000 积分（额度翻倍）；"
                 "Flash-Lite 专属池 60,000/5h + 600,000/周。共享吞吐限流，高峰期可能 "
                 "429 — AIMC 会自动冷却重试，无需人工处理。"
-                "可用模型: sensenova-6.8-flash(-lite) / sensenova-u1.5(-fast/lite) / "
+                "可用模型: sensenova-6.9-flash / sensenova-6.8-flash-lite / "
                 "u1.6-lite / deepseek-flash / glm-5.3 / kimi-k3。"
             ),
             "register_url": "https://platform.sensenova.cn/console/keys",
@@ -300,9 +302,11 @@ CHANNELS = [
         },
         "prices": [
             # 2026-11-30 对齐生产价行 (生产 11 月已换代): u1.6-lite 上新, glm-5.3
-            # 顶替 glm-5.2, 6.8-flash (非 lite) 上架; glm-5.2/deepseek-v4.1 已不在上游列表
+            # 顶替 glm-5.2; glm-5.2/deepseek-v4.1 已不在上游列表
+            # 2026-12-18 官方换代: 6.9-flash 顶替 6.8-flash (官方 2026-12-28 下线,
+            # 下线前旧名请求由上游兼容路由到 6.9-flash) — 新库只建 6.9 价行
             ("sensenova-6.8-flash-lite", "normal", "全天", 0.0, 0.0),
-            ("sensenova-6.8-flash", "normal", "全天", 0.0, 0.0),
+            ("sensenova-6.9-flash", "normal", "全天", 0.0, 0.0),
             ("deepseek-flash", "normal", "全天", 0.0, 0.0),
             ("deepseek-v4-flash", "normal", "全天", 0.0, 0.0),
             ("glm-5.3", "normal", "全天", 0.0, 0.0),
