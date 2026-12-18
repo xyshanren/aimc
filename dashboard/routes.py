@@ -4687,14 +4687,23 @@ async def list_cooldown_events(
 # ============================================================================
 
 
+# 2026-12-18: 评测页改为按需刷新 — 后台任务运行态经 /api/eval/running 暴露,
+# 前端只在有任务在跑时 5s 跟进度 (不再 20s 常驻轮询)
+_USAGE_FEEDBACK_RUNNING = False
+
+
 async def _run_usage_feedback_task() -> None:
     """后台跑一轮 P3 用量回流建议 (只写 pending 建议, 人工审批后才生效)."""
+    global _USAGE_FEEDBACK_RUNNING
     from evaluation.usage_feedback import generate_suggestions
+    _USAGE_FEEDBACK_RUNNING = True
     try:
         hits = await generate_suggestions(apply=True)
         logger.info("评测P3: 生成用量回流建议 %s 条", len(hits))
     except Exception:
         logger.exception("评测P3: 用量回流建议任务失败")
+    finally:
+        _USAGE_FEEDBACK_RUNNING = False
 
 
 @router.get("/api/eval/usage-suggestions")
@@ -4756,6 +4765,17 @@ async def eval_agent_models():
     from evaluation.agent_runner import agent_eligible_models
     items = await agent_eligible_models()
     return {"count": len(items), "items": items}
+
+
+@router.get("/api/eval/running")
+async def eval_running():
+    """评测页后台任务运行态 (2026-12-18): 前端据此决定是否 5s 跟进度.
+
+    - agent: 正在跑 agent 边界评测的模型列表 (run_agent_eval 在跑)
+    - usage: P3 用量回流建议生成是否在跑
+    两者都是 fire-and-forget 后台任务, 跑完前端的跟进轮询自动停。
+    """
+    return {"agent": sorted(_AGENT_RUNNING), "usage": bool(_USAGE_FEEDBACK_RUNNING)}
 
 
 @router.get("/api/eval/agent-runs")

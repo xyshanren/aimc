@@ -3357,7 +3357,7 @@ async function evalUsageRun() {
         const resp = await authFetch('/dashboard/api/eval/usage-suggestions/run', { method: 'POST' });
         if (resp.ok) {
             if (state) state.textContent = '已触发，完成后列表自动刷新';
-            setTimeout(loadEvalUsageSuggestions, 4000);
+            scheduleEvalPoll();
         } else {
             if (state) state.textContent = '触发失败: ' + resp.status;
         }
@@ -3369,6 +3369,53 @@ async function evalUsageRun() {
 }
 
 // ===== 评测 V6.23n: 边界 Agent 评测 (POC — 只对 T0/T1 + 订阅/免费渠道模型开放) =====
+// 2026-12-18: 评测页 20s 定时刷新会重跑 loadAgentEval 重建整张表, 展开态会丢 →
+// 用 _agentEvalExpanded 记住已展开的模型行, 重建后按它恢复展开。
+const _agentEvalExpanded = new Set();
+
+function toggleAgentEvalDetail(row) {
+    const detail = row.nextElementSibling;
+    if (!detail || !detail.classList.contains('key-detail-row')) return;
+    const model = row.dataset.model || '';
+    const open = detail.style.display === 'none';
+    detail.style.display = open ? '' : 'none';
+    const icon = row.querySelector('.expand-icon');
+    if (icon) icon.textContent = open ? '▾' : '▸';
+    if (open) _agentEvalExpanded.add(model); else _agentEvalExpanded.delete(model);
+}
+
+// 2026-12-18: 评测页按需刷新 — 进页/切回拉一次; 后台任务 (agent 评测 / 用量建议
+// 生成, 都是 fire-and-forget) 在跑时每 5s 跟进度, 跑完自动停 (不再 20s 常驻轮询)
+let _evalPollTimer = null;
+let _evalRunningSeen = { agent: false, usage: false };
+
+function stopEvalPoll() {
+    if (_evalPollTimer) { clearTimeout(_evalPollTimer); _evalPollTimer = null; }
+    _evalRunningSeen = { agent: false, usage: false };
+}
+
+function scheduleEvalPoll() {
+    if (_evalPollTimer) return;
+    _evalPollTimer = setTimeout(_checkEvalRunning, 5000);
+}
+
+async function _checkEvalRunning() {
+    _evalPollTimer = null;
+    if (_currentPage !== 'eval') return;
+    try {
+        const resp = await authFetch('/dashboard/api/eval/running');
+        if (!resp.ok) return;
+        const st = await resp.json();
+        const agentRunning = (st.agent || []).length > 0;
+        const usageRunning = !!st.usage;
+        // 在跑 → 拉最新结果; 刚跑完 (上一拍还在跑) → 再拉一次最终结果
+        if (agentRunning || _evalRunningSeen.agent) loadAgentEval();
+        if (usageRunning || _evalRunningSeen.usage) loadEvalUsageSuggestions();
+        _evalRunningSeen = { agent: agentRunning, usage: usageRunning };
+        if (agentRunning || usageRunning) scheduleEvalPoll();
+    } catch (e) { /* 静默: 切页/手动刷新兜底 */ }
+}
+
 async function loadAgentEval() {
     const runsEl = document.getElementById('agent-eval-runs-list');
     const sel = document.getElementById('agent-eval-model-select');
@@ -3406,8 +3453,9 @@ async function loadAgentEval() {
                 ? ' <span class="badge badge-warn">' + r.tasks_failed + ' 供给失败</span>' : '';
             const skipBadge = r.tasks_skipped > 0
                 ? ' <span class="badge">' + r.tasks_skipped + ' 跳过</span>' : '';
-            let html = '<tr class="expandable-row" onclick="toggleKeyDetail(this)">'
-                + '<td><span class="expand-icon">▸</span> <b>' + esc(r.model) + '</b></td>'
+            const opened = _agentEvalExpanded.has(r.model);
+            let html = '<tr class="expandable-row" data-model="' + esc(r.model) + '" onclick="toggleAgentEvalDetail(this)">'
+                + '<td><span class="expand-icon">' + (opened ? '▾' : '▸') + '</span> <b>' + esc(r.model) + '</b></td>'
                 + '<td>' + scoreTxt + '</td>'
                 + '<td>' + r.tasks + ' 任务' + failBadge + skipBadge + '</td>'
                 + '<td><span class="text-muted">' + esc(r.suite || '—') + '</span></td>'
@@ -3431,7 +3479,7 @@ async function loadAgentEval() {
                     + (t.at || '').replace('T', ' ').slice(0, 19) + '</td>'
                     + '</tr>';
             }).join('');
-            html += '<tr class="key-detail-row" style="display:none;"><td colspan="5" style="padding:8px 12px;">'
+            html += '<tr class="key-detail-row" style="display:' + (opened ? '' : 'none') + ';"><td colspan="5" style="padding:8px 12px;">'
                 + '<table class="table" style="margin:0;font-size:12px;"><thead><tr>'
                 + '<th>任务 / 简述</th><th>状态</th><th>通过</th><th>说明</th><th>时间</th>'
                 + '</tr></thead><tbody>' + details + '</tbody></table></td></tr>';
@@ -3458,7 +3506,7 @@ async function agentEvalStart() {
         });
         if (resp.ok) {
             if (state) state.textContent = '已启动（约 1-3 分钟），完成后列表自动刷新';
-            setTimeout(loadAgentEval, 6000);
+            scheduleEvalPoll();
         } else {
             const err = await resp.json().catch(() => ({}));
             if (state) state.textContent = '启动失败: ' + (err.detail || resp.status);
@@ -3846,8 +3894,9 @@ const PAGE_ROUTES = {
     intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadPromotionReviewsCard, loadPendingReviewCard, loadPriceSuggestionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
     ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测页 = P3 用量回流 + Agent 边界评测 (静态题库评测已下线 V6.24)。
-    // 列表 20s 轮询; 候选模型每次随列表刷新 (成本闸门会随渠道状态变化)。
-    eval:     { title: '评测', ms: 20000, loaders: [loadEvalUsageSuggestions, loadAgentEval] },
+    // 2026-12-18: 改为按需刷新 — 进页/切回拉一次, 不再 20s 常驻轮询 (数据只在
+    // 手动触发后台任务或周级调度时变); 有任务在跑时由 scheduleEvalPoll 5s 跟进度。
+    eval:     { title: '评测', ms: 0, loaders: [loadEvalUsageSuggestions, loadAgentEval] },
 };
 
 let _currentPage = null;
@@ -3867,7 +3916,10 @@ function showPage(name) {
     const runAll = () => page.loaders.forEach(fn => { try { fn(); } catch (e) { console.warn(name + ' loader failed:', e); } });
     (page.once || []).forEach(fn => { try { fn(); } catch (e) { console.warn(name + ' once-loader failed:', e); } });
     runAll();
-    _pageTimer = setInterval(runAll, page.ms);
+    // ms=0 → 无常驻轮询 (按需刷新的页面, 如评测页)
+    _pageTimer = page.ms ? setInterval(runAll, page.ms) : null;
+    // 评测页: 进页时检查是否有后台任务在跑 (有则 5s 跟进度); 离开则停掉跟进轮询
+    if (name === 'eval') scheduleEvalPoll(); else stopEvalPoll();
 }
 
 function initNav() {

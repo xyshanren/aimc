@@ -457,6 +457,28 @@ def test_aggregate_latest_runs_latest_batch():
     assert (t["passed"], t["samples"]) == (6, 9), "skipped 不计入通过率分母"
 
 
+def test_agent_eval_expand_state_survives_auto_refresh():
+    """2026-12-18: 评测页 20s 定时刷新会重建表格 — 展开态须由 _agentEvalExpanded 保持."""
+    src = (PROJECT_ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "const _agentEvalExpanded = new Set();" in src
+    assert "function toggleAgentEvalDetail(row)" in src
+    assert 'onclick="toggleAgentEvalDetail(this)"' in src
+    assert "const opened = _agentEvalExpanded.has(r.model);" in src
+    assert "style=\"display:' + (opened ? '' : 'none')" in src
+
+
+def test_eval_page_on_demand_refresh():
+    """2026-12-18: 评测页取消 20s 常驻轮询 — 进页拉一次, 仅运行中 5s 跟进度."""
+    src = (PROJECT_ROOT / "dashboard" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "eval:     { title: '评测', ms: 0" in src
+    assert "/dashboard/api/eval/running" in src
+    assert "function scheduleEvalPoll()" in src and "function stopEvalPoll()" in src
+    assert "_pageTimer = page.ms ? setInterval(runAll, page.ms) : null;" in src
+    routes = (PROJECT_ROOT / "dashboard" / "routes.py").read_text(encoding="utf-8")
+    assert '@router.get("/api/eval/running")' in routes
+    assert '_USAGE_FEEDBACK_RUNNING = True' in routes and '_USAGE_FEEDBACK_RUNNING = False' in routes
+
+
 def test_agent_suggest_rules():
     """V6.25: agent 评测 → 分级/入组建议 (降档 <45% / 入组 ≥70% 且缺组)."""
     from evaluation.agent_runner import agent_eval_suggestion_hits
