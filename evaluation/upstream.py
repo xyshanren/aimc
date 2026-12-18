@@ -48,7 +48,14 @@ async def _call_upstream(base_url: str, api_key: str, upstream_model: str,
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            return None, f"响应无 choices[0].message.content: {str(data)[:300]}"
+            # 2026-12-18: 带上 finish_reason — length + 无 content 通常是推理模型
+            # 的思考把 max_tokens 吃光 (sensenova-6.9-flash 实测), 便于肉眼区分
+            finish = None
+            try:
+                finish = (data.get("choices") or [{}])[0].get("finish_reason")
+            except (AttributeError, IndexError, TypeError):
+                pass
+            return None, f"响应无 choices[0].message.content (finish_reason={finish}): {str(data)[:300]}"
         usage = data.get("usage") or {}
         return {
             "content": content,

@@ -266,6 +266,44 @@ def test_run_agent_eval_sampling(monkeypatch):
         "agent 评测渠道必须收敛到订阅/免费档"
 
 
+def test_call_model_retry_backoff_and_budget(monkeypatch):
+    """2026-12-18: 429 重试按可配退避 (8/16/30s); 推理模型 token 预算已放大."""
+    import config as config_mod
+    from evaluation import upstream as up_mod
+    from evaluation import agent_runner
+    from evaluation.agent_tasks import AGENT_TASKS
+
+    settings = config_mod.settings
+    monkeypatch.setattr(settings, "eval_retry_429", 3, raising=False)
+    monkeypatch.setattr(settings, "eval_retry_backoff_seconds", [8.0, 16.0, 30.0], raising=False)
+
+    waits = []
+
+    async def _fake_sleep(x):
+        waits.append(x)
+
+    monkeypatch.setattr(agent_runner.asyncio, "sleep", _fake_sleep)
+
+    seq = {"n": 0, "max_tokens": []}
+
+    async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+        seq["n"] += 1
+        seq["max_tokens"].append(max_tokens)
+        if seq["n"] <= 2:
+            return None, 'HTTP 429: {"error":{"message":"resource pool tpm exhausted"}}'
+        return {"content": "```python\nprint(1)\n```"}, None
+
+    monkeypatch.setattr(up_mod, "_call_upstream", _fake_upstream)
+
+    task = AGENT_TASKS[0]
+    content, err = asyncio.run(agent_runner._call_model("https://x/v1", "k", "up", task))
+    assert err is None and "print(1)" in content
+    assert seq["n"] == 3, "两次 429 后第三次应成功"
+    assert waits == [8.0, 16.0], f"退避应按配置: {waits}"
+    assert task.max_tokens >= 8192 and all(m == task.max_tokens for m in seq["max_tokens"]), \
+        "推理模型预算应透传给上游 (>= 8192)"
+
+
 def test_agent_suggest_rules():
     """V6.25: agent 评测 → 分级/入组建议 (降档 <45% / 入组 ≥70% 且缺组)."""
     from evaluation.agent_runner import agent_eval_suggestion_hits

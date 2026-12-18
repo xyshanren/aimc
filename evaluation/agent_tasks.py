@@ -27,7 +27,8 @@ class AgentTask:
     title: str
     prompt: str
     tests: list[dict] = field(default_factory=list)
-    max_tokens: int = 2048
+    max_tokens: int = 8192  # 2026-12-18: 2048 → 8192 — 推理型模型 (sensenova-6.9-flash)
+    #   把思考 token 计入 max_tokens, 2048 实测被思考吃光无 content (a2 需 3495: 3198 思考 + 297 代码)
     notes: str = ""
 
 
@@ -149,7 +150,7 @@ def task_by_id(task_id: str) -> AgentTask:
     raise KeyError(f"未知 agent 任务: {task_id}")
 
 
-AGENT_TASK_SUITE_VERSION = "2026-12-06.1"
+AGENT_TASK_SUITE_VERSION = "2026-12-18.1"  # 2026-12-18: max_tokens 2048→8192 (推理型模型预算)
 
 
 def self_check() -> list[str]:

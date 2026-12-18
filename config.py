@@ -122,7 +122,12 @@ class Settings(BaseSettings):
     # 命中也不选 (escape hatch, e.g. 已知 429 风暴池)。默认空 = 按档位全放行。
     eval_exclude_channels: list[str] = []
     # eval_retry_429: 单题 429 重试次数 (退避重试, 免费池限流通常是瞬时)
-    eval_retry_429: int = 2                 # env: AIMC_EVAL_RETRY_429
+    # 2026-12-18: 2 → 3 — 共享免费池约五成 429 (sensenova 实测), 多给一次机会
+    eval_retry_429: int = 3                 # env: AIMC_EVAL_RETRY_429
+    # eval_retry_backoff_seconds (2026-12-18): 每次重试前等待秒数 (序号越界用末值).
+    # 共享免费池是分钟级 TPM 桶, 原 1s/2s 退避等于 3 秒内打完三次几乎必然全 429
+    # (sensenova-6.9-flash agent 评测 12 次尝试全 429 实证); 8/16/30s 对齐实测可过节奏
+    eval_retry_backoff_seconds: list[float] = [8.0, 16.0, 30.0]
     # V6.23e: 裁判 max_tokens (思考型裁判先思考再输出 JSON, 256 必截断在 reason
     # 中间 → 解析失败记 0 分; 生产 14/144 题假 0)。1024 给思考留余量。
     eval_judge_max_tokens: int = 1024       # env: AIMC_EVAL_JUDGE_MAX_TOKENS

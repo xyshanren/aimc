@@ -143,12 +143,16 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
     V6.24: 重试次数与主评测对齐 (默认 2 重试), 瞬时判定含 429/连接失败/
     超时/响应无 choices/空 content (m3.1-flash a1/a2 曾有大量无 choices, 
     kimi-k3 429 死池 — 重试再多也无救, 由 supply_failed 状态区分).
+    V6.x (2026-12-18): 退避改为可配 eval_retry_backoff_seconds (默认 8/16/30s)
+    — 共享免费池的 TPM 桶是分钟级, 旧 1s/2s 退避打完三次几乎必然全 429
+    (sensenova-6.9-flash agent 评测全 supply_failed 实证).
     """
     from config import settings
     from evaluation import upstream as _up
 
     messages = [{"role": "user", "content": task.prompt}]
-    retries = int(getattr(settings, "eval_retry_429", 2))
+    retries = int(getattr(settings, "eval_retry_429", 3))
+    backoff = list(getattr(settings, "eval_retry_backoff_seconds", None) or [])
     last_err = ""
     for attempt in range(retries + 1):
         data, err = await _up._call_upstream(
@@ -164,7 +168,8 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
                 return content, None
             last_err = "上游返回空 content"
         if attempt < retries:
-            await asyncio.sleep(2 ** attempt)  # 1s, 2s 退避
+            wait = backoff[min(attempt, len(backoff) - 1)] if backoff else float(2 ** attempt)
+            await asyncio.sleep(wait)  # 配置退避 (无配置时旧 1s, 2s 行为兜底)
     return None, last_err
 
 
