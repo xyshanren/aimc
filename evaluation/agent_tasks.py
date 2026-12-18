@@ -4,9 +4,11 @@
 注册档位 T0/T1 且存在订阅/免费渠道的模型开放 (成本闸门, 不让按量渠道
 烧钱跑 agent 评测)。
 
-形态: 三任务族各 1 题 (file_edit_midi / pipeline / terminal) 的单回合交付 —
-模型读任务描述产出完整实现, P2 沙箱跑确定性 tests (与 code_exec 同款)。
-判定全确定性, 不引入 llm_judge (边界裁决要硬对错)。
+形态: 四类任务各 1 题 (file_edit / pipeline / terminal / multimodal) 的单回合
+交付 — 模型读任务描述 (多模态任务带图) 产出完整实现, P2 沙箱跑确定性 tests
+(与 code_exec 同款)。判定全确定性, 不引入 llm_judge (边界裁决要硬对错)。
+多模态任务 (2026-12-18 新增 a4): 图片来自 evaluation/images.py 的纯 Python
+PNG 构造器 (零依赖); 文本模型在 runner 层跳过该任务 (status=skipped)。
 
 题目刻意比主题库 code 题更难/更综合 (多约束 + 多阶段), 参考解满分与
 反例可抓都在沙箱里验证过 (见脚本底部 self-check)。
@@ -19,17 +21,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from evaluation.images import build_image
+
 
 @dataclass(frozen=True)
 class AgentTask:
     id: str
-    family: str            # file_edit / pipeline / terminal
+    family: str            # file_edit / pipeline / terminal / multimodal
     title: str
     prompt: str
     tests: list[dict] = field(default_factory=list)
     max_tokens: int = 8192  # 2026-12-18: 2048 → 8192 — 推理型模型 (sensenova-6.9-flash)
     #   把思考 token 计入 max_tokens, 2048 实测被思考吃光无 content (a2 需 3495: 3198 思考 + 297 代码)
-    notes: str = ""
+    notes: str = ""        # 任务简述 (看板报告里展示)
+    images: tuple[str, ...] = ()  # 多模态任务: 以 data URI 随 prompt 以 content parts 发送
+
+
+# a4 视觉网格: 3x3 颜色网格 (None=白底); 配色刻意非默认序, 不看图无从猜中
+VISION_GRID_CELLS = [
+    ["blue", None, "red"],
+    ["green", "yellow", "green"],
+    [None, "red", "blue"],
+]
+VISION_GRID_IMAGE = build_image({"type": "grid", "cells": VISION_GRID_CELLS})
 
 
 AGENT_TASKS: list[AgentTask] = [
@@ -66,7 +80,7 @@ AGENT_TASKS: list[AgentTask] = [
                       "'c1,c2,c3\\n\\n9,0.10,paid\\n10,0.20,pending\\n11,-0.30,paid'), sort_keys=True))"),
              "expect": '{"pending_count": 1, "refunds": [], "total": -0.2}'},
         ],
-        notes="CSV 解析 + 千分位金额 + 多状态聚合 — mini file-edit (给规格交付实现)",
+        notes="CSV 交易对账：解析含千分位金额的 CSV，按状态汇总 paid 总额、pending 笔数、负金额 refunded 的 id 列表",
     ),
     # ---------- family 2: pipeline (多阶段数据处理管线) ----------
     AgentTask(
@@ -111,7 +125,7 @@ AGENT_TASKS: list[AgentTask] = [
                       "'{\"svc\":\"x\",\"level\":\"ok\"}'), sort_keys=True))"),
              "expect": '{"busiest": "", "by_service": {}, "p95_ms": null}'},
         ],
-        notes="JSONL 多阶段管线: 解析→按服务聚合 error→p95 百分位→并列 tie-break",
+        notes="嵌套日志管线：解析 JSONL，统计各服务 error 数、非 error 延迟的 p95、error 最多的服务（并列取字典序最小）",
     ),
     # ---------- family 3: terminal (迷你 DSL 状态解释器) ----------
     AgentTask(
@@ -138,7 +152,36 @@ AGENT_TASKS: list[AgentTask] = [
                       "'toggle', 'cmp 1']))"),
              "expect": "['-2', '10', 'eq']"},
         ],
-        notes="迷你 DSL 状态机: 寄存 op + 输出队列 + 未知指令忽略 + 负数参数",
+        notes="迷你命令解释器：寄存器 + set/add/toggle/push/cmp 指令的 DSL 状态机",
+    ),
+    # ---------- family 4: multimodal (识图后按图写代码) ----------
+    AgentTask(
+        id="a4_vision_grid",
+        family="multimodal",
+        title="视觉网格解码",
+        prompt=(
+            "观察这张图片：一个 3 行 3 列的网格，每格为纯色（红/绿/蓝/黄之一）或白色空格。"
+            "请仅根据你在图中看到的内容，用 Python 实现两个函数：\n"
+            "1. cell_color(r, c)：返回第 r 行第 c 列格子的颜色英文小写名"
+            "（red / green / blue / yellow），白色空格返回 \"white\"；r、c 从 0 开始；越界返回空字符串。\n"
+            "2. count_color(color)：返回网格中该颜色格子的总数"
+            "（白色空格不计；color 为 \"white\" 或未知颜色时返回 0）。\n"
+            "只输出代码块，不要解释。"),
+        tests=[
+            {"code": "print(cell_color(0, 0))", "expect": "blue"},
+            {"code": "print(cell_color(0, 2))", "expect": "red"},
+            {"code": "print(cell_color(1, 1))", "expect": "yellow"},
+            {"code": "print(cell_color(0, 1))", "expect": "white"},
+            {"code": "print(cell_color(2, 0))", "expect": "white"},
+            {"code": "print(cell_color(9, 9))", "expect": ""},
+            {"code": "print(count_color('red'))", "expect": "2"},
+            {"code": "print(count_color('green'))", "expect": "2"},
+            {"code": "print(count_color('blue'))", "expect": "2"},
+            {"code": "print(count_color('yellow'))", "expect": "1"},
+            {"code": "print(count_color('white'))", "expect": "0"},
+        ],
+        notes="视觉网格解码：识图 3×3 彩色/空白网格，写函数按坐标返回格子颜色并统计各颜色格数",
+        images=(VISION_GRID_IMAGE,),
     ),
 ]
 
@@ -150,7 +193,7 @@ def task_by_id(task_id: str) -> AgentTask:
     raise KeyError(f"未知 agent 任务: {task_id}")
 
 
-AGENT_TASK_SUITE_VERSION = "2026-12-18.1"  # 2026-12-18: max_tokens 2048→8192 (推理型模型预算)
+AGENT_TASK_SUITE_VERSION = "2026-12-18.2"  # 2026-12-18: +a4 视觉网格解码 (多模态任务)
 
 
 def self_check() -> list[str]:
@@ -240,6 +283,18 @@ def self_check() -> list[str]:
             "            n = int(parts[1])\n"
             "            out.append('gt' if reg > n else ('lt' if reg < n else 'eq'))\n"
             "    return out\n"
+        ),
+        "a4_vision_grid": (
+            "_G = [['blue', None, 'red'], ['green', 'yellow', 'green'],"
+            " [None, 'red', 'blue']]\n"
+            "def cell_color(r, c):\n"
+            "    if 0 <= r < 3 and 0 <= c < 3:\n"
+            "        return _G[r][c] or 'white'\n"
+            "    return ''\n"
+            "def count_color(color):\n"
+            "    if color not in ('red', 'green', 'blue', 'yellow'):\n"
+            "        return 0\n"
+            "    return sum(1 for row in _G for x in row if x == color)\n"
         ),
     }
 

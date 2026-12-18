@@ -94,9 +94,23 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
             channel_error="渠道 base_url 无效"))
     upstream = ch.get("_channel_model") or ch.get("_registry_model") or model
 
+    # 2026-12-18: 多模态任务 (task.images 非空) 只对模态 vision/multimodal 的模型跑;
+    # 文本模型记一行 status=skipped (不调用上游, 不算失败/0 分); 无 registry 元信息时放行。
+    reg = (getattr(route_engine, "_registry_cache", None) or {}).get(model)
+    modality = (getattr(reg, "modality", None) or "").lower() if reg is not None else ""
+    vision_ok = modality in ("", "vision", "multimodal")
+
     tasks = [t for t in AGENT_TASKS if task_ids is None or t.id in task_ids]
     rows = 0
     for task in tasks:
+        if task.images and not vision_ok:
+            rows += await _insert(AgentEvalRun(
+                model=model, task_id=task.id, suite_version=AGENT_TASK_SUITE_VERSION,
+                status="skipped", samples=0, passed=0, score=None,
+                detail=f"模型声明模态 {modality!r}，跳过多模态任务",
+                channel_name=ch.get("name") or "", upstream_model=upstream))
+            logger.info("[agent_eval] %s %s skipped (modality=%s)", model, task.id, modality)
+            continue
         passed = 0
         supply_fail = 0
         first_fail = ""
@@ -150,7 +164,13 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
     from config import settings
     from evaluation import upstream as _up
 
-    messages = [{"role": "user", "content": task.prompt}]
+    if task.images:
+        # 多模态任务: prompt + data URI 图片以 content parts 发送 (与 OpenAI 视觉格式一致)
+        parts = [{"type": "text", "text": task.prompt}]
+        parts += [{"type": "image_url", "image_url": {"url": u}} for u in task.images]
+        messages = [{"role": "user", "content": parts}]
+    else:
+        messages = [{"role": "user", "content": task.prompt}]
     retries = int(getattr(settings, "eval_retry_429", 3))
     backoff = list(getattr(settings, "eval_retry_backoff_seconds", None) or [])
     last_err = ""
@@ -181,6 +201,7 @@ async def _insert(run: AgentEvalRun) -> int:
 
 
 TASK_TITLES = {t.id: t.title for t in AGENT_TASKS}
+TASK_DESCS = {t.id: t.notes for t in AGENT_TASKS}
 
 
 def aggregate_latest_runs(rows: list) -> list[dict]:
@@ -190,6 +211,7 @@ def aggregate_latest_runs(rows: list) -> list[dict]:
     递增 (glm-5.3 3 轮 = 9 任务)、通过率混入历史轮次, 且 supply_failed 行完全
     不显示 (全失败的模型直接消失)。现与建议规则 _latest_batch 同口径: 每个任务
     只认最新一行; 供给失败单独计数, 通过率只统计有交付的采样 (不算 0 分)。
+    2026-12-18 (a4 多模态): status=skipped (文本模型跳过视觉任务) 也不计失败/0 分。
     """
     seen: set[tuple[str, str]] = set()
     by_model: dict[str, dict] = {}
@@ -200,6 +222,7 @@ def aggregate_latest_runs(rows: list) -> list[dict]:
         seen.add(key)
         agg = by_model.setdefault(r.model, {
             "model": r.model, "tasks": 0, "tasks_ok": 0, "tasks_failed": 0,
+            "tasks_skipped": 0,
             "passed": 0, "samples": 0, "last_at": None, "suite": r.suite_version,
             "task_details": [],
         })
@@ -208,11 +231,14 @@ def aggregate_latest_runs(rows: list) -> list[dict]:
             agg["tasks_ok"] += 1
             agg["passed"] += r.passed or 0
             agg["samples"] += r.samples or 0
+        elif r.status == "skipped":
+            agg["tasks_skipped"] += 1
         else:
             agg["tasks_failed"] += 1
         agg["task_details"].append({
             "task_id": r.task_id,
             "title": TASK_TITLES.get(r.task_id, ""),
+            "desc": TASK_DESCS.get(r.task_id, ""),
             "status": r.status,
             "samples": r.samples or 0,
             "passed": r.passed or 0,

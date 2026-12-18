@@ -141,6 +141,16 @@ def test_agent_task_antipatterns_caught():
             "        if p[0] == 'toggle': reg = 0 if reg % 2 == 0 else 1  # 反了\n"
             "        elif p[0] == 'push': out.append(str(reg))\n"
             "    return out\n"),
+        # 视觉网格题: 颜色没看图 (猜错映射) → 必被 tests 抓住
+        "a4_vision_grid": (
+            "_G = [['red', None, 'green'], ['blue', 'yellow', 'green'],"
+            " [None, 'red', 'blue']]\n"
+            "def cell_color(r, c):\n"
+            "    if 0 <= r < 3 and 0 <= c < 3:\n"
+            "        return _G[r][c] or 'white'\n"
+            "    return ''\n"
+            "def count_color(color):\n"
+            "    return sum(1 for row in _G for x in row if x == color)\n"),
     }
     for task in AGENT_TASKS:
         res = evaluate_solution("```python\n" + antis[task.id] + "```", task.tests)
@@ -217,18 +227,37 @@ def test_run_agent_eval_sampling(monkeypatch):
             "            n = int(parts[1])\n"
             "            out.append('gt' if reg > n else ('lt' if reg < n else 'eq'))\n"
             "    return out\n"),
+        "a4_vision_grid": (
+            "_G = [['blue', None, 'red'], ['green', 'yellow', 'green'],"
+            " [None, 'red', 'blue']]\n"
+            "def cell_color(r, c):\n"
+            "    if 0 <= r < 3 and 0 <= c < 3:\n"
+            "        return _G[r][c] or 'white'\n"
+            "    return ''\n"
+            "def count_color(color):\n"
+            "    if color not in ('red', 'green', 'blue', 'yellow'):\n"
+            "        return 0\n"
+            "    return sum(1 for row in _G for x in row if x == color)\n"),
     }
 
-    calls = {"n": 0, "priorities": []}
+    calls = {"n": 0, "priorities": [], "saw_image": []}
 
     async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
         calls["n"] += 1
-        prompt = messages[0]["content"]
+        content = messages[0]["content"]
+        if isinstance(content, list):
+            # 多模态任务: content parts (text + image_url)
+            prompt = " ".join(p.get("text", "") for p in content if p.get("type") == "text")
+            calls["saw_image"].append(any(p.get("type") == "image_url" for p in content))
+        else:
+            prompt = content
         # 按 prompt 特征匹配参考解
         if "process_transactions" in prompt:
             code = refs["a1_process_transactions"]
         elif "analyze_jsonl" in prompt:
             code = refs["a2_log_pipeline"]
+        elif "cell_color" in prompt:
+            code = refs["a4_vision_grid"]
         else:
             code = refs["a3_mini_shell"]
         return {"content": "```python\n" + code + "```",
@@ -259,11 +288,73 @@ def test_run_agent_eval_sampling(monkeypatch):
     monkeypatch.setattr(router_mod, "route_engine", _Router())
 
     n = asyncio.run(agent_runner.run_agent_eval("t0_sub", samples=3))
-    assert n == 3, "3 个任务各 1 行"
+    assert n == 4, "4 个任务各 1 行 (含 a4 视觉网格)"
     assert all(r.passed == 3 and r.score == 1.0 for r in insert_hits), \
         f"参考解应 3/3 全过: {[(r.task_id, r.passed) for r in insert_hits]}"
+    assert calls["saw_image"] == [True] * 3, "a4 视觉任务应带 image_url part 发给上游 (3 采样)"
     assert all(p == ["subscription", "free"] for p in calls["priorities"]), \
         "agent 评测渠道必须收敛到订阅/免费档"
+
+
+def test_run_agent_eval_skips_vision_for_text_model(monkeypatch):
+    """2026-12-18: 文本模型跳过多模态任务 (status=skipped, 不调上游, 不算 0 分)."""
+    from datetime import datetime
+    from evaluation import upstream as up_mod
+    from evaluation import agent_runner
+
+    calls = {"n": 0}
+
+    async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+        calls["n"] += 1
+        c = messages[0]["content"]
+        assert isinstance(c, str), "文本模型不应收到 image content parts"
+        return {"content": "```python\nprint(1)\n```"}, None
+
+    monkeypatch.setattr(up_mod, "_call_upstream", _fake_upstream)
+    monkeypatch.setattr(up_mod, "_validate_target", lambda url: True)
+
+    hits = []
+
+    async def _fake_insert(run):
+        hits.append(run)
+        return 1
+
+    monkeypatch.setattr(agent_runner, "_insert", _fake_insert)
+
+    class _Router:
+        def __init__(self):
+            self._registry_cache = {"t0_text": types.SimpleNamespace(modality="text")}
+
+        async def _auto_refresh_if_stale(self):
+            return False
+
+        def select_channel(self, model, messages=None, *a, **k):
+            return {"name": "glm_bigmodel", "billing_mode": "subscription",
+                    "base_url": "https://x/v1", "api_key": "k", "_channel_model": "up"}
+
+    import gateway.router as router_mod
+    monkeypatch.setattr(router_mod, "route_engine", _Router())
+
+    n = asyncio.run(agent_runner.run_agent_eval("t0_text", samples=1))
+    assert n == 4, "四类任务各落一行 (视觉任务落 skipped)"
+    by = {r.task_id: r for r in hits}
+    a4 = by["a4_vision_grid"]
+    assert a4.status == "skipped" and a4.score is None and a4.samples == 0
+    assert "text" in a4.detail
+    assert all(by[t].status == "completed" for t in
+               ("a1_process_transactions", "a2_log_pipeline", "a3_mini_shell"))
+    assert calls["n"] == 3, "视觉任务不应调用上游; 3 个文本任务 × 1 采样 = 3 次"
+
+    # 聚合: skipped 归 tasks_skipped, 不计失败/0 分; 逐任务明细带简述
+    rows = [types.SimpleNamespace(
+        model=r.model, task_id=r.task_id, status=r.status, samples=r.samples,
+        passed=r.passed, score=r.score, detail=r.detail or "", suite_version=r.suite_version,
+        created_at=datetime.now()) for r in hits]
+    agg = agent_runner.aggregate_latest_runs(rows)[0]
+    assert agg["tasks"] == 4 and agg["tasks_skipped"] == 1 and agg["tasks_failed"] == 0
+    assert agg["samples"] == 3
+    a4d = [d for d in agg["task_details"] if d["task_id"] == "a4_vision_grid"][0]
+    assert a4d["status"] == "skipped" and a4d["desc"], "逐任务明细应带任务简述"
 
 
 def test_call_model_retry_backoff_and_budget(monkeypatch):
@@ -334,9 +425,14 @@ def test_aggregate_latest_runs_latest_batch():
         row("kimi", "a3_mini_shell", "supply_failed"),
         row("kimi", "a2_log_pipeline", "supply_failed"),
         row("kimi", "a1_process_transactions", "supply_failed"),
+        # 文本模型: 视觉任务落 skipped (不计失败/0 分), 聚合 tasks=4
+        row("txt", "a4_vision_grid", "skipped", 0, 0, None, at=t0 - timedelta(days=1), suite="2026-12-18.2"),
+        row("txt", "a3_mini_shell", "completed", 3, 3, 1.0, at=t0 - timedelta(days=1), suite="2026-12-18.2"),
+        row("txt", "a2_log_pipeline", "completed", 2, 3, 0.6667, at=t0 - timedelta(days=1), suite="2026-12-18.2"),
+        row("txt", "a1_process_transactions", "completed", 1, 3, 0.3333, at=t0 - timedelta(days=1), suite="2026-12-18.2"),
     ]
     aggs = aggregate_latest_runs(rows)
-    assert [a["model"] for a in aggs] == ["glm", "m69", "kimi"], "按 last_at 倒序"
+    assert [a["model"] for a in aggs] == ["glm", "m69", "kimi", "txt"], "按 last_at 倒序"
     by = {a["model"]: a for a in aggs}
 
     a = by["m69"]
@@ -347,6 +443,7 @@ def test_aggregate_latest_runs_latest_batch():
     assert {d["task_id"] for d in a["task_details"]} == {
         "a1_process_transactions", "a2_log_pipeline", "a3_mini_shell"}
     assert all(d["title"] for d in a["task_details"]), "逐任务明细应带任务标题"
+    assert all(d["desc"] for d in a["task_details"]), "逐任务明细应带任务简述"
 
     g = by["glm"]
     assert g["tasks"] == 3 and (g["passed"], g["samples"]) == (3, 9), "多轮只取最新一轮"
@@ -354,6 +451,10 @@ def test_aggregate_latest_runs_latest_batch():
     k = by["kimi"]
     assert k["tasks_failed"] == 3 and k["tasks_ok"] == 0 and k["score"] is None, \
         "全供给失败的模型仍在列表里, 不计 0 分"
+
+    t = by["txt"]
+    assert t["tasks"] == 4 and t["tasks_skipped"] == 1 and t["tasks_failed"] == 0
+    assert (t["passed"], t["samples"]) == (6, 9), "skipped 不计入通过率分母"
 
 
 def test_agent_suggest_rules():
