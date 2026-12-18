@@ -304,6 +304,58 @@ def test_call_model_retry_backoff_and_budget(monkeypatch):
         "推理模型预算应透传给上游 (>= 8192)"
 
 
+def test_aggregate_latest_runs_latest_batch():
+    """2026-12-18: 最近一轮口径 — 每任务取最新一行, 供给失败单列不计 0 分, 带逐任务明细."""
+    from datetime import datetime, timedelta
+    from evaluation.agent_runner import aggregate_latest_runs
+
+    t0 = datetime(2026, 12, 6, 10, 0, 0)
+
+    def row(model, task, status, passed=0, samples=3, score=0.0, detail="", at=None,
+            suite="2026-12-06.1"):
+        return types.SimpleNamespace(
+            model=model, task_id=task, status=status, samples=samples, passed=passed,
+            score=score, detail=detail, suite_version=suite, created_at=at or t0)
+
+    # 行按 id 倒序 (与查询一致); 同一任务多轮时只认最新一行
+    rows = [
+        row("m69", "a3_mini_shell", "completed", 2, 3, 0.6667, at=t0 + timedelta(days=1), suite="2026-12-18.1"),
+        row("m69", "a2_log_pipeline", "completed", 2, 3, 0.6667, at=t0 + timedelta(days=1), suite="2026-12-18.1"),
+        row("m69", "a1_process_transactions", "completed", 1, 3, 0.3333, at=t0 + timedelta(days=1), suite="2026-12-18.1"),
+        row("m69", "a3_mini_shell", "supply_failed"),
+        row("m69", "a2_log_pipeline", "supply_failed"),
+        row("m69", "a1_process_transactions", "supply_failed"),
+        row("glm", "a3_mini_shell", "completed", 3, 3, 1.0, at=t0 + timedelta(days=2)),
+        row("glm", "a2_log_pipeline", "completed", 0, 3, 0.0, at=t0 + timedelta(days=2)),
+        row("glm", "a1_process_transactions", "completed", 0, 3, 0.0, at=t0 + timedelta(days=2)),
+        row("glm", "a3_mini_shell", "completed", 3, 3, 1.0),
+        row("glm", "a2_log_pipeline", "completed", 0, 3, 0.0),
+        row("glm", "a1_process_transactions", "completed", 0, 3, 0.0),
+        row("kimi", "a3_mini_shell", "supply_failed"),
+        row("kimi", "a2_log_pipeline", "supply_failed"),
+        row("kimi", "a1_process_transactions", "supply_failed"),
+    ]
+    aggs = aggregate_latest_runs(rows)
+    assert [a["model"] for a in aggs] == ["glm", "m69", "kimi"], "按 last_at 倒序"
+    by = {a["model"]: a for a in aggs}
+
+    a = by["m69"]
+    assert a["tasks"] == 3 and a["tasks_ok"] == 3 and a["tasks_failed"] == 0
+    assert (a["passed"], a["samples"]) == (5, 9)
+    assert a["score"] == round(5 / 9, 4)
+    assert a["suite"] == "2026-12-18.1"
+    assert {d["task_id"] for d in a["task_details"]} == {
+        "a1_process_transactions", "a2_log_pipeline", "a3_mini_shell"}
+    assert all(d["title"] for d in a["task_details"]), "逐任务明细应带任务标题"
+
+    g = by["glm"]
+    assert g["tasks"] == 3 and (g["passed"], g["samples"]) == (3, 9), "多轮只取最新一轮"
+
+    k = by["kimi"]
+    assert k["tasks_failed"] == 3 and k["tasks_ok"] == 0 and k["score"] is None, \
+        "全供给失败的模型仍在列表里, 不计 0 分"
+
+
 def test_agent_suggest_rules():
     """V6.25: agent 评测 → 分级/入组建议 (降档 <45% / 入组 ≥70% 且缺组)."""
     from evaluation.agent_runner import agent_eval_suggestion_hits

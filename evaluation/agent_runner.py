@@ -180,34 +180,68 @@ async def _insert(run: AgentEvalRun) -> int:
         return 1
 
 
+TASK_TITLES = {t.id: t.title for t in AGENT_TASKS}
+
+
+def aggregate_latest_runs(rows: list) -> list[dict]:
+    """纯函数: agent 评测「最近一轮」聚合 (rows 按 id 倒序; 每 (model, task) 取首见).
+
+    V6.x (2026-12-18): 旧实现把全部 completed 行跨轮累加 — "任务" 列随跑轮次数
+    递增 (glm-5.3 3 轮 = 9 任务)、通过率混入历史轮次, 且 supply_failed 行完全
+    不显示 (全失败的模型直接消失)。现与建议规则 _latest_batch 同口径: 每个任务
+    只认最新一行; 供给失败单独计数, 通过率只统计有交付的采样 (不算 0 分)。
+    """
+    seen: set[tuple[str, str]] = set()
+    by_model: dict[str, dict] = {}
+    for r in rows:
+        key = (r.model, r.task_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        agg = by_model.setdefault(r.model, {
+            "model": r.model, "tasks": 0, "tasks_ok": 0, "tasks_failed": 0,
+            "passed": 0, "samples": 0, "last_at": None, "suite": r.suite_version,
+            "task_details": [],
+        })
+        agg["tasks"] += 1
+        if r.status == "completed":
+            agg["tasks_ok"] += 1
+            agg["passed"] += r.passed or 0
+            agg["samples"] += r.samples or 0
+        else:
+            agg["tasks_failed"] += 1
+        agg["task_details"].append({
+            "task_id": r.task_id,
+            "title": TASK_TITLES.get(r.task_id, ""),
+            "status": r.status,
+            "samples": r.samples or 0,
+            "passed": r.passed or 0,
+            "score": r.score,
+            "detail": r.detail or "",
+            "suite": r.suite_version,
+            "at": r.created_at.isoformat() if r.created_at else None,
+        })
+        if agg["last_at"] is None or (r.created_at and r.created_at > agg["last_at"]):
+            agg["last_at"] = r.created_at
+    ordered = sorted(by_model.values(),
+                     key=lambda d: (d["last_at"] or datetime.min), reverse=True)
+    out = []
+    for agg in ordered:
+        out.append({
+            **{k: v for k, v in agg.items() if k != "last_at"},
+            "score": round(agg["passed"] / agg["samples"], 4) if agg["samples"] else None,
+            "last_at": agg["last_at"].isoformat() if agg["last_at"] else None,
+        })
+    return out
+
+
 async def latest_agent_runs(limit: int = 50) -> list[dict]:
-    """最近 agent 评测 (按 model 聚合: 任务数/总通过/总采样/最新时间)."""
+    """最近一轮 agent 评测 (每任务取最新一行; 含供给失败, 带逐任务明细)."""
     async with async_session_factory() as session:
         rows = list((await session.execute(
-            select(AgentEvalRun)
-            .where(AgentEvalRun.status == "completed")
-            .order_by(AgentEvalRun.id.desc())
+            select(AgentEvalRun).order_by(AgentEvalRun.id.desc())
         )).scalars().all())
-        by_model: dict[str, dict] = {}
-        for r in rows:
-            agg = by_model.setdefault(r.model, {
-                "model": r.model, "tasks": 0, "passed": 0, "samples": 0,
-                "last_at": None, "suite": r.suite_version})
-            agg["tasks"] += 1
-            agg["passed"] += r.passed
-            agg["samples"] += r.samples
-            if agg["last_at"] is None or (r.created_at and r.created_at > agg["last_at"]):
-                agg["last_at"] = r.created_at
-        ordered = sorted(by_model.values(),
-                         key=lambda d: (d["last_at"] or datetime.min), reverse=True)
-        out = []
-        for agg in ordered[:limit]:
-            out.append({
-                **{k: v for k, v in agg.items() if k != "last_at"},
-                "score": round(agg["passed"] / agg["samples"], 4) if agg["samples"] else None,
-                "last_at": agg["last_at"].isoformat() if agg["last_at"] else None,
-            })
-        return out
+    return aggregate_latest_runs(rows)[:limit]
 
 
 # ================= 分级/入组建议联动 (V6.25, 2026-12-06) =================
@@ -337,6 +371,6 @@ async def generate_agent_suggestions(apply: bool = False) -> int:
 
 
 # re-export 供端点 import
-__all__ = ["AgentEvalRun", "agent_eligible_models", "latest_agent_runs",
-           "run_agent_eval", "generate_agent_suggestions",
+__all__ = ["AgentEvalRun", "agent_eligible_models", "aggregate_latest_runs",
+           "latest_agent_runs", "run_agent_eval", "generate_agent_suggestions",
            "agent_eval_suggestion_hits", "SOURCE_TAG_AGENT"]

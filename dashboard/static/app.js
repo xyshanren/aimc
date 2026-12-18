@@ -3400,15 +3400,43 @@ async function loadAgentEval() {
             runsEl.innerHTML = '<p class="loading">暂无 Agent 评测 — 选候选模型点「开始」</p>';
             return;
         }
-        const rows = items.map(r => '<tr>'
-            + '<td><b>' + esc(r.model) + '</b></td>'
-            + '<td>' + Math.round((r.score || 0) * 100) + '% (' + r.passed + '/' + r.samples + ')</td>'
-            + '<td>' + r.tasks + ' 任务</td>'
-            + '<td><span class="text-muted">' + esc(r.suite || '—') + '</span></td>'
-            + '<td class="text-muted">' + (r.last_at || '').replace('T', ' ').slice(0, 19) + '</td>'
-            + '</tr>').join('');
+        const rows = items.map(r => {
+            const scoreTxt = r.score == null ? '—' : Math.round(r.score * 100) + '% (' + r.passed + '/' + r.samples + ')';
+            const failBadge = r.tasks_failed > 0
+                ? ' <span class="badge badge-warn">' + r.tasks_failed + ' 供给失败</span>' : '';
+            let html = '<tr class="expandable-row" onclick="toggleKeyDetail(this)">'
+                + '<td><span class="expand-icon">▸</span> <b>' + esc(r.model) + '</b></td>'
+                + '<td>' + scoreTxt + '</td>'
+                + '<td>' + r.tasks + ' 任务' + failBadge + '</td>'
+                + '<td><span class="text-muted">' + esc(r.suite || '—') + '</span></td>'
+                + '<td class="text-muted">' + (r.last_at || '').replace('T', ' ').slice(0, 19) + '</td>'
+                + '</tr>';
+            const details = (r.task_details || []).map(t => {
+                const ok = t.status === 'completed';
+                const badge = ok ? 'badge-info' : 'badge-warn';
+                const tScore = ok
+                    ? Math.round((t.score || 0) * 100) + '% (' + t.passed + '/' + t.samples + ')'
+                    : '—';
+                return '<tr>'
+                    + '<td>' + esc(t.title || t.task_id) + ' <span class="text-muted" style="font-size:11px">'
+                    + esc(t.task_id) + '</span></td>'
+                    + '<td><span class="badge ' + badge + '">' + esc(t.status) + '</span></td>'
+                    + '<td>' + tScore + '</td>'
+                    + '<td style="font-size:12px;max-width:460px">' + esc(t.detail || '') + '</td>'
+                    + '<td class="text-muted" style="font-size:11px">'
+                    + (t.at || '').replace('T', ' ').slice(0, 19) + '</td>'
+                    + '</tr>';
+            }).join('');
+            html += '<tr class="key-detail-row" style="display:none;"><td colspan="5" style="padding:8px 12px;">'
+                + '<table class="table" style="margin:0;font-size:12px;"><thead><tr>'
+                + '<th>任务</th><th>状态</th><th>通过</th><th>说明</th><th>时间</th>'
+                + '</tr></thead><tbody>' + details + '</tbody></table></td></tr>';
+            return html;
+        }).join('');
         runsEl.innerHTML = '<table class="table"><thead><tr><th>模型</th><th>通过率</th>'
-            + '<th>任务</th><th>任务集</th><th>时间</th></tr></thead><tbody>' + rows + '</tbody></table>';
+            + '<th>任务</th><th>任务集</th><th>时间</th></tr></thead><tbody>' + rows + '</tbody></table>'
+            + '<div class="text-muted" style="font-size:11px;padding:4px 12px;">'
+            + '点行展开逐任务明细；每任务采样 3 次，取最近一轮（供给失败单独标记，不计能力 0 分）。</div>';
     } catch (e) { console.warn('agent runs failed:', e); }
 }
 
