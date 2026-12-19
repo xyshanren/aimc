@@ -247,9 +247,9 @@ RAW_ALIASES = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": "deepseek-flash",
     "deepseek-ai/DeepSeek-V4-Pro-0813": "deepseek-v4-pro",
     "ZhipuAI/GLM-5.2": "glm-5.2",
-    # 2026-10-19 直探 200 可用: GLM-5.3-Flash 走 modelscope 有 0 元供给
-    # (注: ZhipuAI/GLM-5.3 本身 400 no provider — ModelScope 无 GLM-5.3)
-    "ZhipuAI/GLM-5.3-Flash": "glm-5.3-flash",
+    # 2026-12-19: 上游 /v1/models 已下架 ZhipuAI/GLM-5.3-Flash (推理 503 no workers),
+    # 改为仍在架的 ZhipuAI/GLM-4.7-Flash 0 元供给 (tier:light 组现有成员)
+    "ZhipuAI/GLM-4.7-Flash": "glm-4.7-flash",
     # siliconflow
     "deepseek-ai/DeepSeek-V3": "deepseek-v3",
     "Qwen/Qwen2.5-72B-Instruct": "qwen2.5-72b",
@@ -332,7 +332,7 @@ CHANNELS = [
             "tagline": "注册领魔粒, 免费调大参数模型",
             "description": (
                 "魔搭社区的免费推理服务：注册并绑定阿里云账号后，用全站激励积分"
-                "「魔粒」免费调用 DeepSeek-V4.1-Flash-1017 / GLM-5.2 / Qwen3-235B 等"
+                "「魔粒」免费调用 DeepSeek-V4.1-Flash-1017 / GLM-4.7-Flash / Qwen3-235B 等"
                 "大参数模型；登录、做社区任务可继续获得魔粒。免费额度动态调整、"
                 "超额自动限流（AIMC 冷却自愈），可用模型以官网当日列表为准。"
             ),
@@ -349,8 +349,9 @@ CHANNELS = [
             ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "normal", "全天", 0.0, 0.0),
             ("deepseek-ai/DeepSeek-V4-Pro-0813", "normal", "全天", 0.0, 0.0),
             ("ZhipuAI/GLM-5.2", "normal", "全天", 0.0, 0.0),
-            # 2026-10-19 直探 200: GLM-5.3-Flash 上架且可推理 (规范名行另由迁移补)
-            ("ZhipuAI/GLM-5.3-Flash", "normal", "全天", 0.0, 0.0),
+            # 2026-12-19: GLM-5.3-Flash 已下架 (改由其他渠道供给); 新增在架的
+            # GLM-4.7-Flash (tier:light 0 元供给, 规范名行另由迁移补)
+            ("ZhipuAI/GLM-4.7-Flash", "normal", "全天", 0.0, 0.0),
             # 2026-10-19 下线: 两条 Qwen 旧 raw id 上游已退役 (400 no provider
             # supported) — Qwen/Qwen3-Next-80B-A3B-Instruct / Qwen/Qwen3-235B-A22B
             # (2026-09-14 用户实测时可用, 之后上游撤供)
