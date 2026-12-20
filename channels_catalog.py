@@ -70,7 +70,7 @@ MODEL_REGISTRY = {
     "glm-5.2": {
         "tier": "T1", "family": "glm", "modality": "text",
         "capabilities": ["reasoning", "code", "long_context"],
-        "context_length": 131072,
+        "context_length": 1048576,
         "group_priorities": {"tier:strong": 108},
     },
     "glm-5.3": {
@@ -78,7 +78,7 @@ MODEL_REGISTRY = {
         # 2026-11-30: GLM-5.4 上新为旗舰 (官方 11-26 换血), 5.3 降 T1/strong
         "tier": "T1", "family": "glm", "modality": "text",
         "capabilities": ["reasoning", "code", "long_context"],
-        "context_length": 131072,
+        "context_length": 1048576,
         "group_priorities": {"tier:strong": 108},
     },
     "glm-5.4": {
@@ -87,7 +87,7 @@ MODEL_REGISTRY = {
         # multimodal (视觉) → vision 组; T0 旗舰入 flagship
         "tier": "T0", "family": "glm", "modality": "multimodal",
         "capabilities": ["reasoning", "code", "long_context", "vision"],
-        "context_length": 1000000,
+        "context_length": 1048576,
         "group_priorities": {"tier:flagship": 100, "tier:vision": 90},
     },
     "glm-5.3-flash": {
@@ -95,7 +95,7 @@ MODEL_REGISTRY = {
         # glm-5.2 的 T1; 生产同步修改。多模态入 tier:vision(100) + strong(120)
         "tier": "T1", "family": "glm", "modality": "multimodal",
         "capabilities": ["general", "code"],
-        "context_length": 131072,
+        "context_length": 1048576,
         "group_priorities": {"tier:strong": 120, "tier:vision": 100},
     },
     # --- kimi 系 ---

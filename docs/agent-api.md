@@ -41,7 +41,7 @@ python scripts/aimc.py status          # 全部子命令 --help 可查
 | 端点 | 用途 |
 |------|------|
 | `GET /health` | 健康检查（免鉴权） |
-| `GET /v1/models` | 模型组列表（`?include_models=true` 展开成员，免鉴权，OpenAI 兼容） |
+| `GET /v1/models` | 模型组列表（`?include_models=true` 展开精确模型，免鉴权，OpenAI 兼容）。**默认只返回 group，其 `aimc_metadata` 仅含 `min_context`；模型级上下文长度需 `?include_models=true` 或 `GET /v1/models/{id}`，读 `aimc_metadata.context_length`（`null`=未采集/不适用）** |
 | `GET /dashboard/api/channels` | 渠道 + 价格 + 配额 |
 | `GET /dashboard/api/accounts` | 渠道账号状态 |
 | `GET /dashboard/api/cooldown` / `.../needs-human` | 冷却中 / 需人工干预账号 |

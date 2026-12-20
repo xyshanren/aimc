@@ -58,18 +58,18 @@ MODEL_REGISTRY = [
     #   官方 V4.1-Flash) 但 seed 漏记; 9/27 起为 tier:flagship 首位成员, 补行对齐
     (
         "deepseek-flash", "deepseek", "DeepSeek V4.1 Flash", "T0",
-        ["reasoning", "code", "general", "long_context"], 1000000, "multimodal", 0, "2026-09",
+        ["reasoning", "code", "general", "long_context"], 1048576, "multimodal", 0, "2026-09",
         "官方 V4.1-Flash, 多模态, 1M ctx; 官方价 1/4 (谷) 2/8 (峰) cache 0.02/0.04; "
         "modelscope/sensenova 0 元 + ch1 分时段付费; tier:flagship 首位",
     ),
     (
         "deepseek-v4-pro", "deepseek", "DeepSeek V4 Pro", "T0",
-        ["reasoning", "math", "code", "long_context"], 128000, "text", 0, "2026-08",
+        ["reasoning", "math", "code", "long_context"], 1048576, "text", 0, "2026-08",
         "V4 旗舰, 升级到 V4-Pro-0813, 支持 thinking",
     ),
     (
         "deepseek-v4-flash", "deepseek", "DeepSeek V4 Flash", "T1",
-        ["reasoning", "code", "general"], 128000, "text", 0, "2026-07",
+        ["reasoning", "code", "general"], 1048576, "text", 0, "2026-07",
         "V4 Flash 升级到 V4-Flash-0731, 性价比",
     ),
     # V6.0 回填: 这两个一直在 tier:code/balanced 组里 (V4.9.5 时代经生产迁移
@@ -142,22 +142,22 @@ MODEL_REGISTRY = [
     # "{family}<版本数字>", 不再需要丢版本号的 qwen-vl- workaround
     (
         "qwen3-vl-32b-instruct", "qwen", "Qwen3 VL 32B Instruct", "T1",
-        ["vision", "general"], 32768, "vision", 1, "2026-08",
+        ["vision", "general"], 262144, "vision", 1, "2026-08",
         "Qwen3 VL 32B 指令版, 硅基流动常驻",
     ),
     (
         "qwen3-vl-32b-thinking", "qwen", "Qwen3 VL 32B Thinking", "T1",
-        ["reasoning", "vision"], 32768, "vision", 1, "2026-08",
+        ["reasoning", "vision"], 262144, "vision", 1, "2026-08",
         "Qwen3 VL 32B 推理版",
     ),
     (
         "qwen3-vl-30b-a3b-thinking", "qwen", "Qwen3 VL 30B A3B Thinking", "T1",
-        ["reasoning", "vision"], 32768, "vision", 1, "2026-08",
+        ["reasoning", "vision"], 262144, "vision", 1, "2026-08",
         "Qwen3 VL 30B MoE 推理版",
     ),
     (
         "qwen3-vl-8b-instruct", "qwen", "Qwen3 VL 8B Instruct", "T3",
-        ["vision", "general"], 32768, "vision", 1, "2026-08",
+        ["vision", "general"], 262144, "vision", 1, "2026-08",
         "Qwen3 VL 8B 轻量视觉",
     ),
 
@@ -191,7 +191,7 @@ MODEL_REGISTRY = [
     # V4.9.7: bigmodel coding plan Lite 官方渠道 (仅支持 GLM-5.3/GLM-5.3-Flash)
     (
         "glm-5.3", "glm", "GLM-5.3", "T1",
-        ["reasoning", "code", "general"], 128000, "text", 0, "2026-08",
+        ["reasoning", "code", "general"], 1048576, "text", 0, "2026-08",
         "智谱新一代旗舰, coding plan Lite; 调用 GLM-5.2/5.1 自动切换至本模型",
     ),
     (
@@ -201,7 +201,7 @@ MODEL_REGISTRY = [
         # strong/code 的纯文本角色不受影响 (docs/next-major-v6-plan.md §1.3)
         # 2026-10-15: T2 → T1 (用户拍板: 5.3 系新一代不应低于 glm-5.2 的 T1)
         "glm-5.3-flash", "glm", "GLM-5.3 Flash", "T1",
-        ["general", "code"], 128000, "multimodal", 0, "2026-08",
+        ["general", "code"], 1048576, "multimodal", 0, "2026-08",
         "GLM-5.3 极速版, coding plan Lite; 多模态; 调用 GLM-5-Turbo/4.7 自动切换至本模型",
     ),
     # V6.0 (2026-09-03): bigmodel 免费模型 (定价页确认 + VM 生产 key 实测)
@@ -224,7 +224,7 @@ MODEL_REGISTRY = [
     # V6.0 回填: tier:strong 成员 (V4.9.5 经生产迁移入组), seed 漏了
     (
         "glm-5.2", "glm", "GLM-5.2", "T1",
-        ["reasoning", "code", "general"], 128000, "text", 0, "2026-07",
+        ["reasoning", "code", "general"], 1048576, "text", 0, "2026-07",
         "上一代旗舰, sensenova 免费第二渠道主车型 (官方标称 1M ctx)",
     ),
 
@@ -236,7 +236,7 @@ MODEL_REGISTRY = [
     ),
     (
         "kimi-k3", "kimi", "Kimi K3", "T0",
-        ["reasoning", "long_context", "code"], 1000000, "text", 0, "2026-07",
+        ["reasoning", "long_context", "code"], 1048576, "text", 0, "2026-07",
         "K3 最新旗舰, 1M ctx, 2026-07-27 开源权重"
     ),
 
@@ -286,7 +286,7 @@ MODEL_REGISTRY = [
         # V6.11 (2026-09-20): stepfun 新旗舰, 取代 step-1o (下线)
         # 规格: https://platform.stepfun.com/docs/zh/guides/models/step-5-preview
         "step-5-preview", "step", "Step-5 Preview", "T1",
-        ["reasoning", "code", "long_context", "general"], 1000000, "multimodal", 0, "2026-09",
+        ["reasoning", "code", "long_context", "general"], 1048576, "multimodal", 0, "2026-09",
         "阶跃旗舰 preview: 1M ctx, 文本+图像+视频输入, tools/JSON mode/思考档位 low-medium-high; "
         "标价 7/20 元每百万tokens (缓存命中 0.35)"
     ),
@@ -309,7 +309,7 @@ MODEL_REGISTRY = [
         # ⚠️ status 必须保持 active: 路由缓存只拉 active (2026-09-27 e2e 实证,
         # 非 active 会被组路由当"不在注册表"跳过)
         "minimax-m3.1-flash", "minimax", "MiniMax M3.1 Flash", "T1",
-        ["reasoning", "code", "general"], 1000000, "multimodal", 0, "2026-09",
+        ["reasoning", "code", "general"], 1048576, "multimodal", 0, "2026-09",
         "M3.1 Flash 正式版 (2026-10-19 GA, 原 m3.1-flash-preview), 多模态, 1M ctx; "
         "官方标价 1/4 cache 0.1 元每百万tokens; tier:strong 成员 (priority=100 首位)",
     ),
@@ -319,7 +319,7 @@ MODEL_REGISTRY = [
         # V6.14 (2026-09-27): modality text → multimodal 对齐生产 (2026-09-08 入
         # tier:vision 时已改, 2026-09-18 拍板规则不变; 纯文本请求 P0-3 跳过属预期)
         "minimax-m3", "minimax", "MiniMax M3", "T2",
-        ["reasoning", "code", "long_context", "general"], 1000000, "multimodal", 0, "2026-08",
+        ["reasoning", "code", "long_context", "general"], 1048576, "multimodal", 0, "2026-08",
         "1M ctx, 原生多模态; tier:vision + tier:balanced 成员; "
         "纯文本请求 P0-3 跳过属预期 (multimodal)",
     ),

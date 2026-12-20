@@ -333,6 +333,12 @@ hermes-agent-cn 不需要"实时"知道 AIMC 模型变动。通过 3 个观测�
 **实现**：修改 `gateway/routes.py` 的 `list_models()`，从 `route_engine._registry_cache` / `_groups_cache` 读元信息
 **兼容性**：OpenAI 客户端忽略 `aimc_metadata`，向后兼容
 
+> **现行接口语义（2026-12-20 补注）**：默认 `GET /v1/models` **只返回 group**，
+> group 的 `aimc_metadata` 仅含 `min_context`（组准入阈值），不含模型级 `context_length`。
+> 精确模型及其 `aimc_metadata.context_length` 需通过
+> `GET /v1/models?include_models=true` 或 `GET /v1/models/{model_id}` 获取
+>（见 [dev/api.md §GET /v1/models](api.md)）。
+
 ### 6.2 响应头增强（已有，可选再增强）
 
 当前已有 3 个响应头（Phase 2.5）：

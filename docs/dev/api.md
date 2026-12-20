@@ -49,7 +49,50 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 curl http://localhost:18080/v1/models -H "Authorization: Bearer $KEY"
 ```
 
-返回 AIMC 支持的 model 列表（OpenAI 兼容格式）。
+返回 AIMC 支持的模型列表（OpenAI 兼容格式）。
+
+**默认模式只返回路由组（group），不返回精确模型**：
+
+- `data[]` 每项是 `tier:flagship` / `tier:light` 等组，`aimc_metadata.type = "group"`；
+- group 的 `aimc_metadata` 里有 `min_context`（组准入阈值），**没有**模型级 `context_length`；
+- `data_groups[]` 为兼容旧字段保留的组摘要。
+
+**获取模型级上下文长度（context_length）**：
+
+1. 展开精确模型：`GET /v1/models?include_models=true`
+   —— 除 group 外追加每个精确模型，上下文长度在
+   `aimc_metadata.context_length`（整数，tokens；缺失时为 `null`）：
+
+   ```json
+   {
+     "id": "glm-4.7-flash",
+     "object": "model",
+     "owned_by": "glm",
+     "aimc_metadata": {
+       "type": "model",
+       "family": "glm",
+       "tier": "T3",
+       "context_length": 200000,
+       "capabilities": ["general"],
+       "modality": "text",
+       "providers": ["glm_bigmodel", "modelscope_inference"],
+       "groups": ["tier:light"]
+     }
+   }
+   ```
+
+2. 单模型/单组查询：`GET /v1/models/{model_id}`（如
+   `GET /v1/models/glm-4.7-flash`），命中精确模型或组均返回 200，
+   精确模型条目同样带 `aimc_metadata.context_length`；不存在返回 404。
+
+> 注意：`context_length` 是 AIMC 扩展字段，位于 `aimc_metadata` 下，
+> 不是 OpenAI `model` 对象的顶层标准字段；只读默认 `/v1/models` 的客户端拿不到它。
+> 部分模型的 `context_length` 可能为 `null`（元数据未采集或非文本模型不适用）。
+>
+> **`context_length` 取值约定（2026-12-20）**：整数 tokens，**1M 统一写 `1048576`（2^20）**，
+> 与模型 `config.json` 的 `max_position_embeddings` / SiliconFlow 定价页 `contextLen` 对齐
+>（如 GLM-5.2/5.3/5.3-Flash、DeepSeek-V4-Pro/V4.1-Flash、Kimi-K3、Step-5-Preview 均为 1048576）；
+> 256K=262144、128K 档位按同一 2 的幂口径（如 131072）或官方确切值填写，不使用营销整数近似值。
 
 ### GET /health
 
