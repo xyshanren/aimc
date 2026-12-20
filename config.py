@@ -233,8 +233,15 @@ class Settings(BaseSettings):
     # 是位次第一 (100) 的主力位, 10-30k 带 14 天 466 笔里 387 笔在烧钱。
     # 7000 = 11-01~11-03 实战验证值 (零 429, tt 400-600/5h vs 帽 2000/5h),
     # 水位线 (≥1200/5h 降级) + 次数帽仍是熔断器, 洪泛时自动让位。
+    # glm-5.3-flash 同步下放 7000 (2026-12-21): tier:strong 7d 76% 请求 <30k
+    # 被门槛挡在门外落到 minimax-m3.1-flash; glm_bigmodel 周配额 12-19 起耗尽
+    # (12-24 重置) 小请求无 0 元兜底; taotoken 实测 5h 峰值 724/2000 (36%)、
+    # 7d 峰值 3526/15000 (23.5%), 下放增量约 40 笔/天, 余量充足。
     channel_model_min_input_tokens: dict = Field(
-        default_factory=lambda: {"taotoken_coding": {"deepseek-flash": 7000}},
+        default_factory=lambda: {"taotoken_coding": {
+            "deepseek-flash": 7000,
+            "glm-5.3-flash": 7000,
+        }},
     )
 
     # === V6.x 水位线/429 突发软降级 (2026-11-01) ===

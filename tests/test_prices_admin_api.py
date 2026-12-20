@@ -227,6 +227,8 @@ def test_modelscope_size_gate_default():
     assert s.channel_min_input_tokens.get("taotoken_coding") == 30000
     assert s.channel_model_min_input_tokens.get("taotoken_coding", {}).get(
         "deepseek-flash") == 7000
+    assert s.channel_model_min_input_tokens.get("taotoken_coding", {}).get(
+        "glm-5.3-flash") == 7000
 
 
 def test_raw_model_id_guard_siliconflow():
