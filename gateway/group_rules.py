@@ -18,7 +18,7 @@
   只作用于看板候选列表, 不影响路由。
 
 语义要求 (用户 2026-10-21 拍板):
-  - tier:vision / tier:vision-light → 必须是多模态 (modality ∈ vision/multimodal),
+  - tier:vision → 必须是多模态 (modality ∈ vision/multimodal),
     由组定义 require_vision=1 在运行时强制, 候选列表同源镜像;
   - 组要求的能力必须是模型能力的子集 (capabilities 子集规则, 通用机制)。
     原 tier:code 组用它要求 code_specialized —— 该组已于 2026-12-09 退役
@@ -50,7 +50,6 @@ GROUP_TIER_POLICY: dict[str, Optional[list[str]]] = {
     "tier:balanced": ["T2"],
     "tier:light": ["T3", "T4"],
     "tier:vision": ["T0", "T1"],
-    "tier:vision-light": ["T2", "T3", "T4"],
 }
 
 

@@ -108,7 +108,7 @@ def test_non_prefixed_vars_no_longer_take_effect():
     assert s.log_level == "INFO"          # 默认值
     assert s.db_path == "./data/aimc.db"  # 默认值
     assert s.proxy_url == ""              # 默认值
-    assert s.parse_model == "tier:balanced"  # 默认值 (2026-10-13 起自调用网关)
+    assert s.parse_model == "tier:strong"  # 默认值 (2026-12-22 起自调用网关 strong 组)
     assert s.crawl_enabled is True        # 默认值
 
 

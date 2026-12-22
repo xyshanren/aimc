@@ -18,10 +18,10 @@ import os
 #
 # 初始化时按此建 model_registry 行 + 自动入默认组:
 #   T0→tier:flagship  T1→tier:strong  T2→tier:balanced  T3/T4→tier:light
-#   multimodal/vision 额外入 tier:vision (T0/T1) 或 tier:vision-light (T2+)
+#   multimodal/vision 仅 T0/T1 额外入 tier:vision (T2+ 不额外入视觉组; vision-light 2026-12-22 淘汰)
 # 与生产策展对齐的三个精细控制 (2026-10-15):
-#   specialized: "tier:xxx" — 特化模型只进该组 (如 glm-4.6v-flash 只进
-#     tier:vision-light); 泛用 capabilities 含 'code' 不作为入组信号
+#   specialized: "tier:xxx" — 特化模型只进该组 (当前无特化组; glm-4.6v-flash
+#     随 vision-light 淘汰改为 auto_group=False); 泛用 capabilities 含 'code' 不作为入组信号
 #   auto_group: False — registry 保留行但不入任何组 (生产策展移出组的
 #     模型, 如 deepseek-v3/qwen2.5-72b, 仅直接路由)
 #   group_priorities: {组: priority} — 入组时用生产的精确优先级,
@@ -140,11 +140,12 @@ MODEL_REGISTRY = {
     },
     # --- minimax 系 ---
     "minimax-m3": {
-        # 2026-10-15 对齐生产: T1/text -> T2/multimodal (M 系全系原生多模态, 生产 tier:balanced 成员)
+        # 2026-12-22 MiniMax M3 订阅下线 (2027-01-27 正式下线, 已提前退役):
+        # registry 保留行 (deprecated → 不入组/仅历史直连记录), balanced 由 qwen3.8-27b 补位
         "tier": "T2", "family": "minimax", "modality": "multimodal",
+        "status": "deprecated",
         "capabilities": ["reasoning", "code", "long_context"],
         "context_length": 1048576,
-        "group_priorities": {"tier:balanced": 110, "tier:vision-light": 110},
     },
     "minimax-m3.1-flash": {
         # 2026-10-19 GA (用户拍板): 去 preview 后缀正式发布 (早期 Space Bunny 匿名灰度),
@@ -200,6 +201,14 @@ MODEL_REGISTRY = {
         "context_length": 262144,
         "group_priorities": {"tier:light": 110},
     },
+    "qwen3.8-27b": {
+        # 2026-12-22: MiniMax M3 订阅下线 → tier:balanced 补位; modelscope 0 元供给
+        # 实测 (2026-12-22) /v1/models 在架 + 推理 200 + JSON 合规; 原生 262K ctx
+        "tier": "T2", "family": "qwen", "modality": "text",
+        "capabilities": ["general"],
+        "context_length": 262144,
+        "group_priorities": {"tier:balanced": 110},
+    },
     "glm-4.7-flash": {
         "tier": "T3", "family": "glm", "modality": "text",
         "capabilities": ["general"],
@@ -207,18 +216,18 @@ MODEL_REGISTRY = {
         "group_priorities": {"tier:light": 130},
     },
     "glm-4.6v-flash": {
-        # 视觉特化: 生产只放 tier:vision-light(100), 不随 T3 进 tier:light
+        # 2026-12-22: tier:vision-light 淘汰后不再入组 (原 specialized=tier:vision-light);
+        # registry/价行保留仅精确直连
         "tier": "T3", "family": "glm", "modality": "vision",
-        "specialized": "tier:vision-light",
+        "auto_group": False,
         "capabilities": ["general"],
         "context_length": 131072,
-        "group_priorities": {"tier:vision-light": 100},
     },
     "sensenova-6.8-flash-lite": {
         "tier": "T2", "family": "sensenova", "modality": "multimodal",
         "capabilities": ["general"],
         "context_length": 131072,
-        "group_priorities": {"tier:balanced": 100, "tier:vision-light": 105},
+        "group_priorities": {"tier:balanced": 100},
     },
     # 2026-12-18 官方换代: sensenova-6.9-flash 上线日日新 Token Plan, 6.8-flash
     # 2026-12-28 下线 (下线前兼容路由重定向到 6.9-flash) → 6.9-flash 顶替其组位次。
@@ -235,7 +244,7 @@ MODEL_REGISTRY = {
         "tier": "T2", "family": "sensenova", "modality": "multimodal",
         "capabilities": ["general"],
         "context_length": 131072,
-        "group_priorities": {"tier:vision-light": 110},
+        "group_priorities": {},
     },
 }
 
@@ -250,6 +259,8 @@ RAW_ALIASES = {
     # 2026-12-19: 上游 /v1/models 已下架 ZhipuAI/GLM-5.3-Flash (推理 503 no workers),
     # 改为仍在架的 ZhipuAI/GLM-4.7-Flash 0 元供给 (tier:light 组现有成员)
     "ZhipuAI/GLM-4.7-Flash": "glm-4.7-flash",
+    # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役) — 实测在架 200
+    "Qwen/Qwen3.8-27B": "qwen3.8-27b",
     # siliconflow
     "deepseek-ai/DeepSeek-V3": "deepseek-v3",
     "Qwen/Qwen2.5-72B-Instruct": "qwen2.5-72b",
@@ -352,6 +363,8 @@ CHANNELS = [
             # 2026-12-19: GLM-5.3-Flash 已下架 (改由其他渠道供给); 新增在架的
             # GLM-4.7-Flash (tier:light 0 元供给, 规范名行另由迁移补)
             ("ZhipuAI/GLM-4.7-Flash", "normal", "全天", 0.0, 0.0),
+            # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役) — 实测在架 200 + JSON 合规
+            ("Qwen/Qwen3.8-27B", "normal", "全天", 0.0, 0.0),
             # 2026-10-19 下线: 两条 Qwen 旧 raw id 上游已退役 (400 no provider
             # supported) — Qwen/Qwen3-Next-80B-A3B-Instruct / Qwen/Qwen3-235B-A22B
             # (2026-09-14 用户实测时可用, 之后上游撤供)
@@ -481,8 +494,8 @@ CHANNELS = [
             ("glm-5.4", "normal", "全天", 0.0, 0.0),
             ("glm-5.3", "normal", "全天", 0.0, 0.0),
             ("glm-5.3-flash", "normal", "全天", 0.0, 0.0),
-            # 2026-10-15 新增: Lite 档免费模型 (与生产 ch2 价行一致; 4.7-flash 进 tier:light,
-            # 4.6v-flash 进 tier:vision-light)
+            # 2026-10-15 新增: Lite 档免费模型 (与生产 ch2 价行一致; 4.7-flash 进 tier:light;
+            # 4.6v-flash 原进 tier:vision-light — 该组 2026-12-22 淘汰, 仅保留直连)
             ("glm-4.7-flash", "normal", "全天", 0.0, 0.0),
             ("glm-4.6v-flash", "normal", "全天", 0.0, 0.0),
         ],
@@ -531,24 +544,25 @@ CHANNELS = [
         "onboarding": {
             "category": "paid",
             "display": "MiniMax",
-            "tagline": "M3 系列, M Plan 订阅, 原生多模态",
+            "tagline": "M3.1 Flash / M4, M Plan 订阅, 原生多模态",
             "description": (
-                "MiniMax 开放平台（OpenAI 兼容）：当前主力 minimax-m3 / "
-                "m3.1-flash，全系原生多模态。订阅制为 M Plan（token 包），"
+                "MiniMax 开放平台（OpenAI 兼容）：当前主力 minimax-m3.1-flash / "
+                "minimax-m4，全系原生多模态。订阅制为 M Plan（token 包），"
                 "AIMC 以订阅边际成本 0 元参与路由；m3.1-flash 官方标价"
                 "输入 1 / 输出 4 / 缓存读 0.1 元每百万 tokens，价格以官方为准。"
+                "（minimax-m3 将于 2027-01-27 从订阅下线）"
             ),
             "register_url": "https://platform.minimaxi.com/",
             "key_console_url": "https://platform.minimaxi.com/user-center/basic-information/interface-key",
             "invite": None,
-            "models_display": ["minimax-m3", "minimax-m3.1-flash"],
+            "models_display": ["minimax-m3.1-flash"],
         },
         "prices": [
             # m2.7 / m2.7-highspeed 已移除 — 官方公布近期下架 (2026-10 用户确认)
+            # 2026-12-22: minimax-m3 随订阅下线退役 (2027-01-27 正式下线), 价行移除
             # m3.1-flash: 2026-10-19 GA 去 preview 后缀; 价行保持 0.0 (M Plan
             # 订阅边际成本, cheapest 策略下填标价会被免费成员反超), 官方标价
             # 1/4 cache 0.1 记 registry list_* 双轨
-            ("minimax-m3", "normal", "全天", 0.0, 0.0),
             ("minimax-m3.1-flash", "normal", "全天", 0.0, 0.0),
         ],
     },

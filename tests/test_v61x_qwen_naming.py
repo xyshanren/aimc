@@ -190,8 +190,8 @@ def _make_qwen_db(db_path):
             (mid, tier, mod))
     for gid, mid in (("tier:light", "qwen-qwen3-8b"),
                      ("tier:light", "qwen-qwen3.5-4b"),
-                     ("tier:vision-light", "qwen-vl-32b-instruct"),
-                     ("tier:vision-light", "qwen-vl-8b-instruct")):
+                     ("tier:vision", "qwen-vl-32b-instruct"),
+                     ("tier:vision", "qwen-vl-8b-instruct")):
         conn.execute(
             "INSERT INTO model_group_members (group_id, model_id, is_active) "
             "VALUES (?, ?, 1)", (gid, mid))
@@ -220,7 +220,7 @@ def test_migration_renames_and_merges(tmp_path):
 
     # 组成员级联
     members = {r[0] for r in conn.execute(
-        "SELECT model_id FROM model_group_members WHERE group_id='tier:vision-light'")}
+        "SELECT model_id FROM model_group_members WHERE group_id='tier:vision'")}
     assert members == {"qwen3-vl-32b-instruct", "qwen3-vl-8b-instruct"}
 
     # usage 历史合并 (qwen-qwen3-vl-32b-instruct 的行并入规范名)

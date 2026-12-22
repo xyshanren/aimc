@@ -40,13 +40,11 @@ Fallback chain:
 - tier:flagship -> tier:strong -> tier:balanced -> tier:light
 - tier:strong   -> tier:balanced -> tier:light
 - tier:balanced -> tier:light
-- tier:vision   -> tier:vision-light -> tier:light   (V6.0: 不再直接跳文本组)
-- tier:vision-light -> tier:light                    (V6.0 新增)
+- tier:vision   -> NULL  (2026-12-22 预退役: 不做 fallback, 全灭/纯文本返回 503)
 - tier:light    -> NULL (终极兜底)
 
-规模: 6 group + 20 group_member
-(V6.0: flagship 3 / strong 3 / balanced 2 / light 4 / vision 3 / vision-light 5;
- 2026-12-09 退役 code 3)
+规模: 5 group + 14 group_member
+(2026-12-09 退役 code 3; 2026-12-22 退役 vision-light 5; balanced m3→qwen3.8-27b)
 """
 
 import asyncio
@@ -86,23 +84,13 @@ GROUPS = [
     ),
     # ========== V4.6.4 新增 2 个 tier 组 ==========
     (
-        # tier:vision: 多模态/视觉专用 (VLM)
+        # tier:vision: 多模态/视觉专用 (VLM), 预退役阶段 (2026-12-22)
         # require_vision=1, 路由会自动跳过 text-only model
-        # V6.0 (2026-09-03): tier T1 → NULL (glm-5.3-flash 是 T2, 精确 tier
-        # 过滤会判死 — 同类 bug 已发生 3 次); fallback strong → vision-light
-        # (视觉请求先降轻量视觉再落文本, 不再直接跳文本组)
-        # 成员收缩为双旗舰: vision-exp (实验免费) + glm-5.3-flash (多模态补位);
-        # glm-4.5v 移除 (上一代付费, 与免费 glm-4.6v-flash 孰强存疑), qwen-vl
-        # 系列下沉 vision-light
-        "tier:vision", "多模态视觉组", None, None, 0, 1, "cheapest", "tier:vision-light", 25,
+        # fallback=NULL: 成员全灭/纯文本请求明确返回 503, 不静默降级到文本组
+        "tier:vision", "多模态视觉组", None, None, 0, 1, "cheapest", None, 25,
     ),
-    (
-        # V6.0 新增: 轻量视觉组 (免费视觉兜底)
-        # tier=NULL: 组内混 T1 (qwen-vl-32b 系列) 和 T3 (qwen-vl-8b), 精确
-        # tier 过滤必杀一半成员; 组成员人工精选, 过滤器只添乱
-        # fallback → tier:light: 视觉轻量组全灭时落轻量文本组 (有损但保响应)
-        "tier:vision-light", "轻量视觉组", None, None, 0, 1, "cheapest", "tier:light", 26,
-    ),
+    # tier:vision-light (轻量视觉组) 已于 2026-12-22 淘汰 —
+    # 旗舰/strong 组已原生多模态, 专门轻量视觉组无必要 (存量库见迁移脚本)
     # 注意: scene:code 和 scene:free 已删除 (V4.6.4)
     # - scene:code 跟 tier:code 行为一样, 用 tier: 前缀统一
     # - scene:free 跟 tier:light 100% 成员重叠, 选择 tier:light
@@ -149,16 +137,14 @@ GROUP_MEMBERS = [
     #   deepseek-flash), sensenova/taotoken 旧名价行保留仍可直连)
 
     # ========== tier:balanced (T2 性价比) ==========
-    # V6.14 重排 (2026-09-27, 用户拍板): deepseek-v3 出组 (SF 付费 2/8, 组内唯一
-    #   付费成员且从未承接流量); sensenova-6.8-flash-lite 提到首位 (商汤日级配额
-    #   管饱时优先省 minimax TokenPlanMax 次数), minimax-m3 退居次位
+    # V6.14 重排 后 2026-12-22: minimax-m3 随 MiniMax M3 订阅下线退役
+    #   (2027-01-27 正式下线, 提前切换) → Qwen3.8-27B@modelscope 0 元补位
     # + sensenova-6.8-flash-lite (T2, 公测免费, 256K ctx)
-    # + minimax-m3 (V5.1: T2 降档后入组, TokenPlanMax 年度额度管饱;
-    #   fallback 链 flagship→strong→balanced 使其成为全链安全网)
+    # + qwen3.8-27b (T2, modelscope 0 元, 262K ctx; 2026-12-22 实测 200+JSON 合规)
     # 注: glm-5.3-flash 不进 balanced — 保持 strong 锚定即可,
     # 再进 balanced 会把主力组流量灌进 Lite 周池
     ("tier:balanced", "sensenova-6.8-flash-lite", 100, 1.0, None, "manual"),
-    ("tier:balanced", "minimax-m3",               110, 1.0, None, "manual"),
+    ("tier:balanced", "qwen3.8-27b",              110, 1.0, None, "manual"),
     # deepseek-v3 出组 (V6.14): 生产行软删除 (is_active=0), seed 行移除留档
 
     # ========== tier:light (T3 轻量免费) ==========
@@ -172,35 +158,18 @@ GROUP_MEMBERS = [
     ("tier:light", "glm-4-flash",     120, 1.0, None, "manual"),
     ("tier:light", "glm-4.7-flash",   130, 1.0, None, "manual"),
 
-    # ========== tier:vision (多模态视觉旗舰, require_vision=1) ==========
-    # V6.0 重排 (docs/next-major-v6-plan.md §1.2):
-    # - deepseek-v4-flash-vision-exp: 实验免费, 旗舰视觉主车道
-    # - glm-5.3-flash: 多模态补位 (registry modality 已改 multimodal,
-    #   tier→NULL 后 T2 可入组), vision-exp 不可用时兜底
-    # - glm-4.5v 移除: 上一代付费视觉, 与免费 glm-4.6v-flash 孰强存疑,
-    #   不再进任何分组 (registry/price_snapshots 保留, 硅基直连不受影响)
-    # - qwen-vl 系列下沉 tier:vision-light
-    # V6.14 (2026-09-27): + minimax-m3.1-flash-preview (90, 首选) + minimax-m3 (100);
-    #   注: 生产活跃成员以 2026-09-27 迁移后为准 = m3.1(90)/m3(100)/deepseek-flash(120),
-    #   本文件 vision 块其余行已落后生产 (deepseek-v4-flash-vision-exp 已改名 deepseek-flash,
-    #   glm-5.3-flash 等已软删除), 重跑 seed 会冲掉生产软删史 — 生产以 db 为准
-    # 2026-10-19: minimax-m3.1-flash-preview GA 改名 minimax-m3.1-flash 并移出
-    #   vision → tier:strong(100 首位), 生产同步软删 vision 行 — vision 首选回落 m3
-    ("tier:vision", "minimax-m3",                   100, 1.0, None, "manual"),
-    ("tier:vision", "deepseek-v4-flash-vision-exp", 100, 1.0, None, "manual"),
-    ("tier:vision", "glm-5.3-flash",                110, 1.0, None, "manual"),
-
-    # ========== tier:vision-light (V6.0 新增, 轻量视觉, require_vision=1) ==========
-    # glm-4.6v-flash 免费 → 免费视觉兜底 (cheapest 自然领跑)
-    # qwen-vl 系列: registry tier 不动 (T1×3 + T3×1), vision-light tier=NULL
-    # 全部可入组, 靠 priority 排序
-    ("tier:vision-light", "glm-4.6v-flash",           100, 1.0, None, "manual"),
-    ("tier:vision-light", "qwen3-vl-32b-instruct",     110, 1.0, None, "manual"),
-    ("tier:vision-light", "qwen3-vl-32b-thinking",     120, 1.0, None, "manual"),
-    ("tier:vision-light", "qwen3-vl-30b-a3b-thinking", 130, 1.0, None, "manual"),
-    ("tier:vision-light", "qwen3-vl-8b-instruct",      140, 1.0, None, "manual"),
+    # ========== tier:vision (多模态视觉组, require_vision=1, 预退役 2026-12-22) ==========
+    # 2026-12-22 对齐生产现役成员 (M3 退役 + vision-light 淘汰后):
+    #   m3.1-flash(90) / glm-5.3-flash(100) / deepseek-flash(120)
+    # fallback=NULL (预退役: 成员全灭/纯文本返回 503, 不静默降级文本组)
+    ("tier:vision", "minimax-m3.1-flash", 90,  1.0, None, "manual"),
+    ("tier:vision", "glm-5.3-flash",      100, 1.0, None, "manual"),
+    ("tier:vision", "deepseek-flash",     120, 1.0, None, "manual"),
 
     # ========== 删的 group (历史, 不再 seed) ==========
+    # - tier:vision-light (2026-12-22 淘汰): 原 glm-4.6v-flash / qwen-vl×4,
+    #   旗舰/strong 组已原生多模态; 组与其成员行一并移除 (存量库见
+    #   db/migrations/2026_12_22_v6x_minimax_m3_retire_vision_light.py)
     # - tier:code (2026-12-09 退役): 原 minimax-m2.7(100) / deepseek-v3.2(120) /
     #   glm-5.3-flash(130), 生产现役成员改由 kimi-k2.7-code / qwen3-coder 承担后
     #   长期零调用; 组与其成员行一并移除 (存量库见

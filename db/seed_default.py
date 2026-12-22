@@ -13,9 +13,10 @@
 - tier→组映射与各组过滤器自洽:
     T0→flagship(不限)  T1→strong(不限)  T2→balanced(过滤T2✓)  T3/T4→light(不限,
     2026-10-15 对齐生产: 原 T3 过滤会把 T4 成员全跳过致 503)
-    multimodal/vision → vision(T0/T1) 或 vision-light(T2+)
+    multimodal/vision → 仅 T0/T1 额外入 vision；T2+ 不额外入视觉组
+    (2026-12-22：tier:vision-light 淘汰，旗舰/strong 已原生多模态)
   精细控制 (catalog 字段, 2026-10-15 与生产策展对齐):
-    specialized="tier:xxx" — 特化模型只进该组 (如 glm-4.6v-flash 只进 tier:vision-light)
+    specialized="tier:xxx" — 特化模型只进该组 (当前无特化组；glm-4.6v-flash 已退出组)
     auto_group=False — registry 保留行但不入组 (生产策展移出的模型)
     group_priorities={组:优先级} — 入组用生产精确值, 缺失回落 max+5 递增
   prod 教训 "精确 tier 过滤只添乱" 的组 (flagship/strong/vision) 均为
@@ -52,18 +53,20 @@ class _MetaRegView:
         self.capabilities = json.dumps(meta.get("capabilities") or [])
         self.context_length = meta.get("context_length")
 
-# 组定义 (照搬 scripts/seed_model_groups.py V6.14 形态, 6 组 + fallback 链)
+# 组定义 (照搬 scripts/seed_model_groups.py 形态, 5 组 + fallback 链)
 # 字段: (group_id, display_name, tier, capabilities, min_context,
 #        require_vision, strategy, fallback_group, sort_order)
 # tier:code (代码专用组) 已于 2026-12-09 退役: 生产全历史仅 69 次调用且止于
 # 2026-09-12; 存量库由 db/migrations/2026_12_09_v6x_retire_tier_code.py 收敛
+# tier:vision-light 已于 2026-12-22 淘汰 (旗舰/strong 组已原生多模态):
+# tier:vision 改无 fallback (预退役阶段, 全灭返回 503 不静默降文本组);
+# 存量库由 db/migrations/2026_12_22_v6x_minimax_m3_retire_vision_light.py 收敛
 DEFAULT_GROUPS = [
     ("tier:flagship", "旗舰推理组", None, None, 64000, 0, "cheapest", "tier:strong", 10),
     ("tier:strong", "主力通用组", None, None, 0, 0, "cheapest", "tier:balanced", 20),
     ("tier:balanced", "均衡性价比组", "T2", None, 0, 0, "cheapest", "tier:light", 30),
     ("tier:light", "轻量免费组", None, None, 0, 0, "cheapest", None, 40),
-    ("tier:vision", "多模态视觉组", None, None, 0, 1, "cheapest", "tier:vision-light", 25),
-    ("tier:vision-light", "轻量视觉组", None, None, 0, 1, "cheapest", "tier:light", 26),
+    ("tier:vision", "多模态视觉组", None, None, 0, 1, "cheapest", None, 25),
 ]
 
 TIER_RANK = {"T0": 0, "T1": 1, "T2": 2, "T3": 3, "T4": 4}
@@ -76,7 +79,8 @@ def _tier_groups(meta: dict) -> list[str]:
     # registry 保留行但组内无成员, 直接路由仍走渠道价行)
     if meta.get("status") == "deprecated":
         return []
-    # 特化模型只进特化组 (2026-10-15): glm-4.6v-flash 只进 tier:vision-light。
+    # 特化模型只进特化组 (2026-10-15); tier:vision-light 2026-12-22 淘汰后
+    # glm-4.6v-flash 改为 auto_group=False (catalog) — registry 保留行仅直接路由。
     # 代码模型 (kimi-k2.7-code/qwen3-coder) 原只进 tier:code; 该组 2026-12-09 退役后
     # 改为 auto_group=False (catalog) — registry 保留行仅直接路由, 不随 tier 进别的组
     if meta.get("specialized"):
@@ -95,13 +99,13 @@ def _tier_groups(meta: dict) -> list[str]:
         groups.append("tier:balanced")
     elif tier in ("T3", "T4"):
         groups.append("tier:light")
-    if modality in ("vision", "multimodal"):
-        groups.append("tier:vision" if tier in ("T0", "T1") else "tier:vision-light")
+    if modality in ("vision", "multimodal") and tier in ("T0", "T1"):
+        groups.append("tier:vision")
     return groups
 
 
 async def ensure_default_groups(session) -> int:
-    """确保 6 个默认组存在 (只补缺失, 不改已有); 返回新建数"""
+    """确保 5 个默认组存在 (只补缺失, 不改已有); 返回新建数"""
     existing = set((await session.execute(
         select(ModelGroup.group_id)
     )).scalars().all())

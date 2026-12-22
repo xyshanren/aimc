@@ -76,10 +76,13 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 |----|---------------------|------|
 | `tier:flagship` | glm-5.4(100), deepseek-flash(110), minimax-m4(115) | 复杂推理 |
 | `tier:strong` | glm-5.3-flash(120), minimax-m3.1-flash(125), glm-5.3(130) | 主力通用 |
-| `tier:balanced` | minimax-m3(110) | 性价比 |
+| `tier:balanced` | sensenova-6.8-flash-lite(100), qwen3.8-27b(110) | 性价比 |
 | `tier:light` | sensenova-6.8-flash-lite(100), qwen3.5-4b(110), qwen3-8b(120), glm-4.7-flash(130)（免费） | 轻量 |
-| `tier:vision` | minimax-m3.1-flash(90), glm-5.3-flash(100), deepseek-flash(120) | 多模态视觉 |
-| `tier:vision-light` | glm-4.6v-flash(100), minimax-m3(110) | 轻量视觉免费兜底 |
+| `tier:vision` | minimax-m3.1-flash(90), glm-5.3-flash(100), deepseek-flash(120) | 多模态视觉（预退役，无 fallback） |
+
+> `tier:vision-light`（轻量视觉组）已于 2026-12-22 淘汰：旗舰/strong 组模型已原生多模态，不再需要单独轻量视觉组。
+> `minimax-m3` 随 MiniMax 订阅下线退役（2026-12-28 停止新用户、2027-01-27 正式下线，AIMC 提前切换）；
+> `tier:balanced` 由 modelscope 0 元供给的 `qwen3.8-27b`(T2/text, 262K ctx) 补位。
 
 > `tier:code`（代码专用组）已于 2026-12-09 退役：生产全历史仅 69 次调用且止于 2026-09-12。
 > 两个代码模型 `kimi-k2.7-code` / `qwen3-coder-30b-a3b-instruct` 的 registry 行与价行保留，
@@ -94,8 +97,7 @@ curl -X POST http://localhost:18080/v1/chat/completions \
 > minimax-m3.1-flash 的跨组位次是**有意策展**（2026-10-21 用户拍板）：tier:vision(90) 主力 /
 > tier:strong(125) 后备，勿按"同模型位次应一致"或 GA 时的 strong(100) 旧档"修复"。
 
-视觉请求 fallback 链：`tier:vision → tier:vision-light → tier:light`（V6.0 起）。
-注意：vision 组成员均为多模态，纯文本请求会被 P0-3 规则跳过并沿 fallback 落到下游文本组——测 vision 组自身请带图。
+视觉请求：`tier:vision` 进入预退役阶段，**无 fallback 链**（2026-12-22 起）——成员全不可用或纯文本请求（P0-3 跳过 multimodal 成员）会直接返回 503，不再静默降级到纯文本组。测 vision 组自身请带图；纯文本请用 `tier:flagship` / `tier:strong`。
 
 组准入规则（V6.17d 单一事实源 `gateway/group_rules.py`，路由与看板候选同源）：视觉组只收多模态/视觉模型（require_vision）；自定义组可在组定义里用 `capabilities` 约束成员（必须是模型能力的子集）。看板「加成员」候选即按此计算，不会出现"加进去但路由会跳过"的死成员。
 
@@ -135,7 +137,7 @@ import base64
 img_b64 = base64.b64encode(open("cat.png", "rb").read()).decode()
 
 resp = client.chat.completions.create(
-    model="tier:vision",  # glm-5.3-flash / deepseek-flash 领跑, 不可用降级 vision-light (glm-4.6v-flash 免费)
+    model="tier:vision",  # m3.1-flash / glm-5.3-flash / deepseek-flash; 预退役无 fallback, 全灭返回 503
     messages=[{
         "role": "user",
         "content": [

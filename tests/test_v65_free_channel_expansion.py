@@ -35,8 +35,11 @@ def test_manual_import_modelscope_config():
     assert "deepseek-ai/DeepSeek-V4-Pro" not in models, \
         "旧 raw id 上游已退役 (no provider supported), 不应留在价行"
     assert "ZhipuAI/GLM-5.2" in models
-    # 2026-10-19 直探 200: GLM-5.3-Flash 有 0 元供给 (规范名行另由迁移补)
-    assert "ZhipuAI/GLM-5.3-Flash" in models
+    # 2026-12-19: GLM-5.3-Flash 已下架, 改为 GLM-4.7-Flash 0 元供给
+    assert "ZhipuAI/GLM-4.7-Flash" in models
+    assert "ZhipuAI/GLM-5.3-Flash" not in models
+    # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役)
+    assert "Qwen/Qwen3.8-27B" in models
     # 实测不可用/需流式的行不应录入
     assert "deepseek-ai/DeepSeek-V4-Flash" not in models  # ModelScope 无此 id
     assert "MiniMax/MiniMax-M3" not in models  # has no provider
@@ -45,7 +48,7 @@ def test_manual_import_modelscope_config():
     # 2026-10-19 上游撤供 (400 no provider supported, 2026-09-14 实测时仍可用)
     assert "Qwen/Qwen3-Next-80B-A3B-Instruct" not in models
     assert "Qwen/Qwen3-235B-A22B" not in models
-    assert "ZhipuAI/GLM-4.7-Flash" not in models  # 1305 过载
+    # GLM-4.7-Flash 2026-12-19 起已上架 (0 元供给, 替代下架的 GLM-5.3-Flash)
     for row in cfg["prices"]:
         assert row[1] == "normal" and row[2] == "全天"
         assert row[3] == 0.0 and row[4] == 0.0

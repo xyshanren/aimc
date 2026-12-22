@@ -134,14 +134,13 @@ def test_seed_groups_vision_members():
     assert len(vision_members) == 3, f"tier:vision 应有 3 个 member, 实际 {len(vision_members)}"
     model_ids = {m[1] for m in vision_members}
     expected = {
-        "minimax-m3",
-        "deepseek-v4-flash-vision-exp",
+        "minimax-m3.1-flash",
         "glm-5.3-flash",
+        "deepseek-flash",
     }
     assert model_ids == expected, f"tier:vision 成员不匹配: {model_ids ^ expected}"
-    # m3.1 已移出 vision (2026-10-19 GA → strong)
-    assert all("m3.1" not in m[1] for m in vision_members), \
-        "minimax-m3.1-flash 应已移出 tier:vision (2026-10-19 GA 移入 strong)"
+    # 2026-12-22: m3 随订阅下线退役, 不再在 vision 组
+    assert "minimax-m3" not in model_ids, "minimax-m3 应已退役出 tier:vision"
 
 
 def test_seed_groups_strong_m31_flash_first():
@@ -179,39 +178,34 @@ def test_seed_groups_flagship_v4pro_departed():
         f"flagship 位次应 flash < kimi < glm-5.3, 实际 {pri}"
 
 
-def test_seed_groups_vision_null_tier_fallback_vision_light():
-    """V6.0: tier:vision tier→NULL (glm-5.3-flash T2 免被 tier 过滤判死),
-    fallback strong → vision-light (先降轻量视觉再落文本组)"""
+def test_seed_groups_vision_no_fallback():
+    """2026-12-22: tier:vision 预退役 — tier=NULL, fallback=NULL (不静默降级文本组)"""
     from scripts.seed_model_groups import GROUPS
     by_id = {g[0]: g for g in GROUPS}
     v = by_id["tier:vision"]
     assert v[2] is None, f"tier:vision tier 应为 NULL, 实际 {v[2]!r}"
-    assert v[7] == "tier:vision-light", \
-        f"tier:vision fallback 应为 tier:vision-light, 实际 {v[7]!r}"
+    assert v[7] is None, f"tier:vision fallback 应为 NULL (预退役), 实际 {v[7]!r}"
 
 
-def test_seed_groups_vision_light_group():
-    """V6.0: tier:vision-light 组定义 (require_vision=1, tier=NULL, fallback=light)"""
+def test_seed_groups_vision_light_retired():
+    """2026-12-22: tier:vision-light 淘汰 — 组不存在且无任何组 fallback 指向它"""
     from scripts.seed_model_groups import GROUPS
     by_id = {g[0]: g for g in GROUPS}
-    assert "tier:vision-light" in by_id, "缺少 tier:vision-light 组"
-    vl = by_id["tier:vision-light"]
-    assert vl[2] is None, "vision-light tier 应为 NULL (混 T1/T3 成员)"
-    assert vl[5] == 1, "vision-light require_vision 应为 1"
-    assert vl[7] == "tier:light", "vision-light fallback 应为 tier:light"
+    assert "tier:vision-light" not in by_id, "vision-light 组应已淘汰"
+    assert all(g[7] != "tier:vision-light" for g in GROUPS), \
+        "仍有组 fallback 指向已淘汰的 vision-light"
 
 
-def test_seed_groups_vision_light_members():
-    """V6.0: vision-light 成员 = glm-4.6v-flash (免费兜底) + qwen-vl×4"""
+def test_seed_groups_balanced_qwen38_replaces_m3():
+    """2026-12-22: balanced 补位 qwen3.8-27b 替代退役的 minimax-m3"""
     from scripts.seed_model_groups import GROUP_MEMBERS
     vl = sorted(m[1] for m in GROUP_MEMBERS if m[0] == "tier:vision-light")
-    assert vl == sorted([
-        "glm-4.6v-flash",
-        "qwen3-vl-32b-instruct",
-        "qwen3-vl-32b-thinking",
-        "qwen3-vl-30b-a3b-thinking",
-        "qwen3-vl-8b-instruct",
-    ]), f"vision-light 成员不匹配: {vl}"
+    assert vl == [], f"vision-light 应无成员, 实际 {vl}"
+    bal = {m[1] for m in GROUP_MEMBERS if m[0] == "tier:balanced"}
+    assert "qwen3.8-27b" in bal, f"balanced 应补位 qwen3.8-27b, 实际 {bal}"
+    assert "minimax-m3" not in bal, "minimax-m3 应已退役出 balanced"
+    all_models = {m[1] for m in GROUP_MEMBERS}
+    assert "minimax-m3" not in all_models, "minimax-m3 不应再出现在任何组"
 
 
 def test_seed_groups_glm45v_removed_from_all_groups():
@@ -430,21 +424,21 @@ def test_strong_group_m31_flash_first_multi_channel():
 
 
 def test_vision_group_member_priority_selection():
-    """2026-10-19: m3.1 移出 vision 后, 带图请求首选回落 m3(100) 优于 deepseek-flash(120)
+    """带图请求首选 m3.1-flash(90) 优于 deepseek-flash(120)
 
-    m3/deepseek-flash 价行同 0 元同渠道, V5.1 排序键同价由 priority 决位。
+    V5.1 排序键同价由 member_priority 决位。
     """
     eng = _build_group_engine(
-        "tier:vision", "tier:vision-light",
-        {"minimax-m3": 100, "deepseek-flash": 120},
+        "tier:vision", None,
+        {"minimax-m3.1-flash": 90, "deepseek-flash": 120},
         [_channel(6, "minimax_compat",
-                  [_price_row("minimax-m3"), _price_row("deepseek-flash")])],
-        {"minimax-m3", "deepseek-flash"},
+                  [_price_row("minimax-m3.1-flash"), _price_row("deepseek-flash")])],
+        {"minimax-m3.1-flash", "deepseek-flash"},
     )
     best = eng._select_by_group("tier:vision", prefs={}, messages=_VISION_IMAGE_MESSAGES)
     assert best is not None, "tier:vision 应有可用候选"
-    assert best.get("_registry_model") == "minimax-m3", \
-        f"带图请求应首选 m3 (priority=100 < 120), 实际 {best.get('_registry_model')}"
+    assert best.get("_registry_model") == "minimax-m3.1-flash", \
+        f"带图请求应首选 m3.1-flash (priority=90 < 120), 实际 {best.get('_registry_model')}"
     assert best["name"] == "minimax_compat"
 
 
@@ -457,16 +451,16 @@ def test_vision_group_skips_non_active_registry_member():
     _load_groups_cache 一起改并更新本测试。
     """
     eng = _build_group_engine(
-        "tier:vision", "tier:vision-light",
-        {"minimax-m3": 100, "deepseek-flash": 120},
+        "tier:vision", None,
+        {"minimax-m3.1-flash": 90, "deepseek-flash": 120},
         [_channel(6, "minimax_compat",
-                  [_price_row("minimax-m3"), _price_row("deepseek-flash")])],
-        {"deepseek-flash"},  # m3 不在缓存 (=非 active)
+                  [_price_row("minimax-m3.1-flash"), _price_row("deepseek-flash")])],
+        {"deepseek-flash"},  # m3.1-flash 不在缓存 (=非 active)
     )
     best = eng._select_by_group("tier:vision", prefs={}, messages=_VISION_IMAGE_MESSAGES)
     assert best is not None
     assert best.get("_registry_model") == "deepseek-flash", \
-        f"m3 不在 registry 缓存时应由 deepseek-flash 兜底, 实际 {best.get('_registry_model')}"
+        f"m3.1-flash 不在 registry 缓存时应由 deepseek-flash 兜底, 实际 {best.get('_registry_model')}"
 
 
 # ============================================================
@@ -559,9 +553,9 @@ def main():
         ("seed groups vision members", test_seed_groups_vision_members),
         ("seed groups strong m3.1 首位 (2026-10-19)", test_seed_groups_strong_m31_flash_first),
         ("seed groups flagship v4-pro 出组 (2026-10-19)", test_seed_groups_flagship_v4pro_departed),
-        ("seed groups vision tier/fallback (V6.0)", test_seed_groups_vision_null_tier_fallback_vision_light),
-        ("seed groups vision-light 组定义 (V6.0)", test_seed_groups_vision_light_group),
-        ("seed groups vision-light 成员 (V6.0)", test_seed_groups_vision_light_members),
+        ("seed groups vision 无 fallback (2026-12-22 预退役)", test_seed_groups_vision_no_fallback),
+        ("seed groups vision-light 已淘汰 (2026-12-22)", test_seed_groups_vision_light_retired),
+        ("seed groups balanced qwen3.8-27b 补位 (2026-12-22)", test_seed_groups_balanced_qwen38_replaces_m3),
         ("seed groups glm-4.5v 移除 (V6.0)", test_seed_groups_glm45v_removed_from_all_groups),
         ("seed groups light+glm-4.7-flash (V6.0)", test_seed_groups_light_has_glm47_flash),
         ("seed registry glm flash 免费模型 (V6.0)", test_seed_registry_glm_flash_models),
@@ -602,7 +596,7 @@ def main():
         print("\n结论:")
         print("- Fix 1: require_vision 过滤器接受 (vision, multimodal)")
         print("- Fix 2: infer_modality 识别 glm-4.5v / qwen-vl-* 为 vision")
-        print("- Fix 3: seed 脚本包含 5 个 vision 模型 + tier:vision 6 个成员")
+        print("- Fix 3: seed 脚本包含 vision 模型定义 + tier:vision 成员完整")
         print("- Fix 4: 组路由 400 自动 failover")
         print("- Fix 5: 精确路由 _resolve_actual_model 用 _channel_model 兜底")
 

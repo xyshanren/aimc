@@ -100,9 +100,11 @@ class Settings(BaseSettings):
     # 加 AIMC_ 前缀会破坏兼容性 (SDK / 用户肌肉记忆都期望无前缀)
     openai_api_key: str = Field(default="", validation_alias="OPENAI_API_KEY")
     openai_base_url: str = Field(default="https://api.openai.com/v1", validation_alias="OPENAI_BASE_URL")
-    # parse_model 默认走自调用网关的 balanced 组 (OPENAI_API_KEY 留空时生效, parser.py 两档逻辑);
-    # 可填其他 tier: 组名或具体模型名; 配了 OPENAI_API_KEY 则按外部模型解析
-    parse_model: str = "tier:balanced"   # env: AIMC_PARSE_MODEL
+    # parse_model 默认走自调用网关的 strong 组 (OPENAI_API_KEY 留空时生效, parser.py 两档逻辑);
+    # 2026-12-22: balanced 换 Qwen3.8-27B@modelscope (日额度有限) 后，解析底座改 strong
+    # (0 元供给更足 + fallback strong→balanced→light); 可填其他 tier: 组名或具体模型名;
+    # 配了 OPENAI_API_KEY 则按外部模型解析
+    parse_model: str = "tier:strong"   # env: AIMC_PARSE_MODEL
 
     # === V6.x 模型评测 (P1, 2026-12-04) ===
     # eval_judge_model: llm_judge 裁判走哪个模型 (组名或具体模型名)。默认 tier:strong —

@@ -135,6 +135,12 @@ MODEL_REGISTRY = [
         ["general"], 128000, "text", 1, "2026-08",
         "Qwen3.5 4B 硅基流动常驻, tier:light; 命名带 family 前缀 (validate_model_id 约束)",
     ),
+    (
+        # 2026-12-22: MiniMax M3 订阅下线 → tier:balanced 补位 (modelscope 0 元供给)
+        "qwen3.8-27b", "qwen", "Qwen3.8 27B", "T2",
+        ["general"], 262144, "text", 0, "2026-12",
+        "Qwen3.8 27B (ModelScope 免费推理 0 元); 原生 262K ctx; tier:balanced 成员",
+    ),
 
     # ========== Qwen VL 系列 (4 个, P2-A 补充) ==========
     # 硅基流动常驻, tier:vision-light 组成员
@@ -320,8 +326,8 @@ MODEL_REGISTRY = [
         # tier:vision 时已改, 2026-09-18 拍板规则不变; 纯文本请求 P0-3 跳过属预期)
         "minimax-m3", "minimax", "MiniMax M3", "T2",
         ["reasoning", "code", "long_context", "general"], 1048576, "multimodal", 0, "2026-08",
-        "1M ctx, 原生多模态; tier:vision + tier:balanced 成员; "
-        "纯文本请求 P0-3 跳过属预期 (multimodal)",
+        "1M ctx, 原生多模态; 2026-12-22 MiniMax M3 订阅下线 (2027-01-27 正式) → 已退役; "
+        "registry 行保留仅供历史查询",
     ),
     (
         "minimax-m2.7", "minimax", "MiniMax M2.7", "T1",

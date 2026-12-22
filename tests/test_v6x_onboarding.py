@@ -177,10 +177,11 @@ def test_add_channel_creates_everything_and_flips_setup_done():
             async with _asf() as s:
                 gids = set((await s.execute(select(ModelGroup.group_id))).scalars().all())
                 assert {"tier:flagship", "tier:strong", "tier:balanced", "tier:light",
-                        "tier:vision", "tier:vision-light"} <= gids
-                # 2026-12-09 tier:code 退役: 默认组 6 个, 新库不再建代码组
+                        "tier:vision"} <= gids
+                # 2026-12-09 tier:code / 2026-12-22 tier:vision-light 退役: 默认组 5 个
                 assert "tier:code" not in gids
-                assert len(gids) == 6
+                assert "tier:vision-light" not in gids
+                assert len(gids) == 5
                 reg = set((await s.execute(select(ModelRegistry.model_id))).scalars().all())
                 assert {"deepseek-v3", "qwen2.5-72b"} <= reg
                 members = set((await s.execute(
@@ -272,7 +273,13 @@ def test_catalog_prices_match_single_source():
     # 2026-12-18 用户拍板: 6.9-flash T1 (T1 多模态只进 strong + vision); lite 保持 T2
     from channels_catalog import MODEL_REGISTRY
     lite = MODEL_REGISTRY["sensenova-6.8-flash-lite"]
-    assert lite["tier"] == "T2" and set(lite["group_priorities"]) == {"tier:balanced", "tier:vision-light"}
+    assert lite["tier"] == "T2" and set(lite["group_priorities"]) == {"tier:balanced"}
+    # 2026-12-22: balanced 补位 qwen3.8-27b; minimax-m3 退役 (deprecated, 不入组)
+    q38 = MODEL_REGISTRY["qwen3.8-27b"]
+    assert q38["tier"] == "T2" and set(q38["group_priorities"]) == {"tier:balanced"}
+    assert MODEL_REGISTRY["minimax-m3"]["status"] == "deprecated"
+    assert "tier:vision-light" not in MODEL_REGISTRY["glm-4.6v-flash"].get("specialized", "")
+    assert MODEL_REGISTRY["glm-4.6v-flash"].get("auto_group") is False
     n69 = MODEL_REGISTRY["sensenova-6.9-flash"]
     assert n69["tier"] == "T1" and set(n69["group_priorities"]) == {"tier:strong", "tier:vision"}
     assert len(CHANNELS) == 11  # 9 可见 + volcengine/hunyuan hidden

@@ -180,17 +180,22 @@ def test_candidates_capability_constrained_group():
     assert ids == ["coder-x"]
 
 
-def test_tier_policy_has_no_retired_code_group():
-    """tier:code 已退役 (2026-12-09): 策展白名单与默认组种子都不应再有它"""
+def test_tier_policy_has_no_retired_groups():
+    """tier:code (2026-12-09) 与 tier:vision-light (2026-12-22) 已退役"""
     from gateway.group_rules import GROUP_TIER_POLICY
     from db.seed_default import DEFAULT_GROUPS
     assert "tier:code" not in GROUP_TIER_POLICY
+    assert "tier:vision-light" not in GROUP_TIER_POLICY
     assert "tier:code" not in {g[0] for g in DEFAULT_GROUPS}
-    assert len(DEFAULT_GROUPS) == 6
+    assert "tier:vision-light" not in {g[0] for g in DEFAULT_GROUPS}
+    assert len(DEFAULT_GROUPS) == 5
+    # tier:vision 预退役: 无 fallback
+    vision = next(g for g in DEFAULT_GROUPS if g[0] == "tier:vision")
+    assert vision[7] is None
 
 
 def test_candidates_tier_policy_whitelist():
-    """策展层 tier 白名单: 视觉组只收 T0/T1, 轻量视觉组收 T2+"""
+    """策展层 tier 白名单: 视觉组只收 T0/T1"""
     from gateway.group_rules import group_candidate_models
     g = _grp(require_vision=1)
     g.group_id = "tier:vision"
@@ -201,11 +206,6 @@ def test_candidates_tier_policy_whitelist():
                               capabilities="[]", context_length=131072, status="active"),
     ]
     assert [c["model_id"] for c in group_candidate_models(g, rows)] == ["v-t1"]
-
-    g2 = _grp(require_vision=1)
-    g2.group_id = "tier:vision-light"
-    # 轻量视觉组收 T2+ → T1 的 v-t1 不收, T3 的 v-t3 收
-    assert [c["model_id"] for c in group_candidate_models(g2, rows)] == ["v-t3"]
 
 
 def test_candidates_exclude_existing_members():
