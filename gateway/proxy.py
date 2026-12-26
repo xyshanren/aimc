@@ -1730,6 +1730,200 @@ async def _write_usage_log(
         logger.warning(f"用量日志写入失败: {last_err if last_err is not None else e}")
 
 
+DIGEST_HUMAN_CAP = 1500     # 单条人类 user 消息 / 最后 assistant 文本截断
+DIGEST_RESP_CAP = 5000      # 响应最终 content 截断
+DIGEST_REASON_CAP = 2500    # 响应 reasoning 截断
+DIGEST_MAX_HUMANS = 2       # 摘要保留最后 N 条人类 user 消息
+
+
+def _digest_flatten_content(content) -> str:
+    """message.content → 纯文本 (str / list[text|image...] / tool_result)."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for p in content:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict):
+                if isinstance(p.get("text"), str):
+                    parts.append(p["text"])
+                elif p.get("type") == "tool_result":
+                    parts.append(_digest_flatten_content(p.get("content")))
+        return "\n".join(x for x in parts if x)
+    return str(content)
+
+
+def _digest_is_human_user(text: str) -> bool:
+    """区分真实人类 user 消息 vs 客户端注入的 <system-reminder> 工具结果块."""
+    s = text.lstrip()
+    if not s:
+        return False
+    return not s.startswith(("<system-reminder>", "<environment>"))
+
+
+def _request_digest(body: bytes, resolved_model: str = "") -> dict | None:
+    """从完整 request body 提取人类 prompt / 计数摘要 (body 截断前)."""
+    try:
+        body_dict = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(body_dict, dict):
+        return None
+    messages = body_dict.get("messages") or []
+    n_tool = n_tool_calls = 0
+    n_human_user = 0
+    human_users = []
+    last_assistant_text = ""
+    system_head = ""
+    for idx, m in enumerate(messages):
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        text = _digest_flatten_content(m.get("content"))
+        if role == "system" and not system_head:
+            system_head = text[:200]
+        elif role == "user" and _digest_is_human_user(text):
+            n_human_user += 1
+            human_users.append({"idx": idx, "text": text[:DIGEST_HUMAN_CAP]})
+        elif role == "assistant":
+            if m.get("tool_calls"):
+                n_tool_calls += 1
+            if text.strip():
+                last_assistant_text = text[:DIGEST_HUMAN_CAP]
+        elif role == "tool":
+            n_tool += 1
+    tools_def = body_dict.get("tools")
+    return {
+        "model": body_dict.get("model") or "",
+        "resolved_model": resolved_model,
+        "n_messages": len(messages),
+        "n_human_user": n_human_user,
+        "n_tool": n_tool,
+        "n_tool_calls": n_tool_calls,
+        "n_tools_defined": len(tools_def) if isinstance(tools_def, list) else 0,
+        "stream": bool(body_dict.get("stream")),
+        "system_head": system_head,
+        "human_users": human_users[-DIGEST_MAX_HUMANS:],
+        "last_assistant_text": last_assistant_text,
+    }
+
+
+def _response_digest(resp_bytes: bytes | None) -> dict:
+    """从完整响应字节 (JSON 或 SSE 流) 提取最终 content / reasoning / 元信息."""
+    if not resp_bytes:
+        return {}
+    text = resp_bytes.decode("utf-8", errors="replace")
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            obj = None
+        if isinstance(obj, dict) and "choices" in obj:
+            ch = (obj.get("choices") or [{}])[0]
+            if not isinstance(ch, dict):
+                ch = {}
+            msg = ch.get("message") or {}
+            if not isinstance(msg, dict):
+                msg = {}
+            tcs = [
+                (tc.get("function") or {}).get("name")
+                for tc in (msg.get("tool_calls") or [])
+                if isinstance(tc, dict)
+            ]
+            content = _digest_flatten_content(msg.get("content"))
+            reasoning = msg.get("reasoning_content")
+            reasoning = reasoning if isinstance(reasoning, str) else ""
+            return {
+                "kind": "json",
+                "model": obj.get("model") or "",
+                "finish_reason": ch.get("finish_reason"),
+                "content": content[:DIGEST_RESP_CAP],
+                "content_len": len(content),
+                "reasoning": reasoning[:DIGEST_REASON_CAP],
+                "reasoning_len": len(reasoning),
+                "tool_calls": [n for n in tcs if n][:10],
+                "usage": obj.get("usage") if isinstance(obj.get("usage"), dict) else {},
+            }
+    # SSE: 逐 `data:` 行累加 delta (OpenAI choices / Anthropic content_block_delta)
+    content_parts, reason_parts, tool_names = [], [], []
+    finish_reason = None
+    model = ""
+    usage: dict = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("model"):
+            model = obj["model"]
+        if isinstance(obj.get("usage"), dict) and obj["usage"]:
+            usage = obj["usage"]
+        for ch in obj.get("choices") or []:
+            if not isinstance(ch, dict):
+                continue
+            if ch.get("finish_reason"):
+                finish_reason = ch["finish_reason"]
+            d = ch.get("delta")
+            if isinstance(d, dict):
+                if isinstance(d.get("content"), str):
+                    content_parts.append(d["content"])
+                r = d.get("reasoning_content") or d.get("reasoning")
+                if isinstance(r, str):
+                    reason_parts.append(r)
+                for tc in d.get("tool_calls") or []:
+                    if isinstance(tc, dict):
+                        nm = (tc.get("function") or {}).get("name")
+                        if nm:
+                            tool_names.append(nm)
+        if obj.get("type") == "content_block_delta":
+            d = obj.get("delta") or {}
+            if isinstance(d, dict):
+                if isinstance(d.get("text"), str):
+                    content_parts.append(d["text"])
+                if isinstance(d.get("thinking"), str):
+                    reason_parts.append(d["thinking"])
+        elif obj.get("type") == "message_delta":
+            fr = (obj.get("delta") or {}).get("stop_reason")
+            if fr:
+                finish_reason = fr
+    if not (model or finish_reason or usage or content_parts or reason_parts or tool_names):
+        return {}
+    content = "".join(content_parts)
+    reasoning = "".join(reason_parts)
+    return {
+        "kind": "sse",
+        "model": model,
+        "finish_reason": finish_reason,
+        "content": content[:DIGEST_RESP_CAP],
+        "content_len": len(content),
+        "reasoning": reasoning[:DIGEST_REASON_CAP],
+        "reasoning_len": len(reasoning),
+        "tool_calls": tool_names[:10],
+        "usage": usage,
+    }
+
+
+def _prompt_digest(request_body: bytes, response_bytes, resolved_model: str = "") -> str:
+    """提示词摘要 (JSON str) — 仅截断请求写入, 体积 ≤ ~14KB, 恒合法 JSON."""
+    req = _request_digest(request_body, resolved_model)
+    if req is None:
+        return ""
+    digest = {"v": 1, "request": req, "response": _response_digest(response_bytes)}
+    return json.dumps(digest, ensure_ascii=False)
+
+
 def _schedule_transcript_log(
     channel, request_body, response, requested_model="",
     caller_id=None, caller_key_id=None,
@@ -1745,16 +1939,26 @@ def _schedule_transcript_log(
         max_len = settings.transcript_log_max_body
         # 请求 body (注入后的, 即真正发给上游的)
         req_text = request_body.decode("utf-8", errors="replace")[:max_len]
-        # 响应 body
+        # 响应 body (完整字节留作摘要提取, 截断只作用于落库文本)
         if stream_body is not None:
-            resp_text = stream_body.decode("utf-8", errors="replace")[:max_len]
+            resp_full = stream_body
+            resp_text = resp_full.decode("utf-8", errors="replace")[:max_len]
             status_code = stream_status
         elif response is not None:
+            resp_full = response.content if response.content else b""
             resp_text = response.text[:max_len] if response.text else ""
             status_code = response.status_code
         else:
+            resp_full = b""
             resp_text = ""
             status_code = stream_status or 0
+
+        # V6.x (2026-12-26): 截断行提取提示词摘要 (完整 body 截断前解析) —
+        # 旗舰长 agent 请求 100% 超 50k, 摘要保住人类 user 消息与响应最终内容
+        resolved_model = _resolve_actual_model(channel, requested_model)
+        digest = ""
+        if len(request_body) > max_len or len(resp_full) > max_len:
+            digest = _prompt_digest(request_body, resp_full, resolved_model)
 
         loop = asyncio.get_running_loop()
         # V6.x (2026-10-23): 消息骨架 — request_body 截断对图片重的请求会吃光
@@ -1769,7 +1973,7 @@ def _schedule_transcript_log(
             # channel["_registry_model"] (规范 model_id), 精确路由用
             # requested_model。首版用 _actual_model 是 legacy 字段 (V4.6.5 起
             # 组路由不再注入), 实测落到 m~tier:flagship 组名 (2026-12-06 00:49)。
-            resolved_model=_resolve_actual_model(channel, requested_model),
+            resolved_model=resolved_model,
         )
         task = _spawn(_write_transcript_log(
             channel_id=channel.get("id"),
@@ -1780,6 +1984,7 @@ def _schedule_transcript_log(
             caller_id=caller_id,
             caller_key_id=caller_key_id,
             message_skeleton=skeleton,
+            prompt_digest=digest,
         ))
         task.add_done_callback(_log_task_result)
     except Exception as e:
@@ -1790,6 +1995,7 @@ def _schedule_transcript_log(
 async def _write_transcript_log(
     channel_id, model, request_body, response_body,
     status_code, caller_id=None, caller_key_id=None, message_skeleton=None,
+    prompt_digest=None,
 ):
     """V4.9.3: 异步写入 request_transcripts 表"""
     try:
@@ -1805,6 +2011,7 @@ async def _write_transcript_log(
                 caller_id=caller_id,
                 key_id=caller_key_id,
                 message_skeleton=message_skeleton,
+                prompt_digest=prompt_digest or None,
             )
             session.add(log)
             await session.commit()

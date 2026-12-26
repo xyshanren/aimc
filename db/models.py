@@ -499,6 +499,14 @@ class RequestTranscript(Base):
         Text, nullable=True,
         comment="消息骨架 u~str|a~tc[id]|t~id~list[text], 非 200 请求取证用",
     )
+    # V6.x (2026-12-26): 提示词摘要 — request/response 超 transcript_log_max_body
+    # 被截断时写入 (旗舰长 agent 请求 50k 截断会切掉最新一轮, 真实用户 prompt
+    # 不可见)。摘要从截断前的完整 body/响应提取: 人类 user 消息 + 最后
+    # assistant 文本 + 响应最终内容/reasoning/finish_reason (紧凑 JSON, 仅截断行).
+    prompt_digest = Column(
+        Text, nullable=True,
+        comment="提示词摘要 JSON (仅截断请求写入): human_users/assistant_text/response",
+    )
     caller_id = Column(Integer, nullable=True)
     key_id = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.now)
@@ -517,6 +525,7 @@ class RequestTranscript(Base):
         if include_body:
             d["request_body"] = self.request_body
             d["response_body"] = self.response_body
+        d["has_digest"] = bool(self.prompt_digest)
         return d
 
 

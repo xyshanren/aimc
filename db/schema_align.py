@@ -150,6 +150,8 @@ _ALIGN_DDL = {
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:channels.sanitize_tool_history', 'orm-align')"),
     "ALTER TABLE request_transcripts ADD COLUMN message_skeleton TEXT": ("request_transcripts", "message_skeleton",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:request_transcripts.message_skeleton', 'orm-align')"),
+    "ALTER TABLE request_transcripts ADD COLUMN prompt_digest TEXT": ("request_transcripts", "prompt_digest",
+        "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:request_transcripts.prompt_digest', 'orm-align')"),
     "ALTER TABLE channels ADD COLUMN drop_params TEXT": ("channels", "drop_params",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:channels.drop_params', 'orm-align')"),
     "ALTER TABLE channels ADD COLUMN auto_drop_params INTEGER DEFAULT '1' NOT NULL": ("channels", "auto_drop_params",
