@@ -129,7 +129,7 @@ def test_caps_and_valid_json_under_oversize():
                                                "reasoning_content": "T" * 90000},
                                     "finish_reason": "stop"}]}).encode("utf-8")
     raw = _prompt_digest(_body(messages), resp)
-    assert len(raw) < 16000  # 紧凑上界 — 不切 JSON 字符串, 恒可解析
+    assert len(raw) < 24000  # 紧凑上界 — 不切 JSON 字符串, 恒可解析
     digest = json.loads(raw)
     hs = digest["request"]["human_users"]
     assert all(len(h["text"]) == DIGEST_HUMAN_CAP for h in hs)

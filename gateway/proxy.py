@@ -1730,7 +1730,7 @@ async def _write_usage_log(
         logger.warning(f"用量日志写入失败: {last_err if last_err is not None else e}")
 
 
-DIGEST_HUMAN_CAP = 1500     # 单条人类 user 消息 / 最后 assistant 文本截断
+DIGEST_HUMAN_CAP = 4000     # 单条人类 user 消息 / 最后 assistant 文本截断
 DIGEST_RESP_CAP = 5000      # 响应最终 content 截断
 DIGEST_REASON_CAP = 2500    # 响应 reasoning 截断
 DIGEST_MAX_HUMANS = 2       # 摘要保留最后 N 条人类 user 消息
@@ -1916,7 +1916,7 @@ def _response_digest(resp_bytes: bytes | None) -> dict:
 
 
 def _prompt_digest(request_body: bytes, response_bytes, resolved_model: str = "") -> str:
-    """提示词摘要 (JSON str) — 仅截断请求写入, 体积 ≤ ~14KB, 恒合法 JSON."""
+    """提示词摘要 (JSON str) — 仅截断请求写入, 体积 ≤ ~24KB, 恒合法 JSON."""
     req = _request_digest(request_body, resolved_model)
     if req is None:
         return ""
