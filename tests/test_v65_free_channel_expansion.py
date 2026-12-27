@@ -35,9 +35,10 @@ def test_manual_import_modelscope_config():
     assert "deepseek-ai/DeepSeek-V4-Pro" not in models, \
         "旧 raw id 上游已退役 (no provider supported), 不应留在价行"
     assert "ZhipuAI/GLM-5.2" in models
-    # 2026-12-19: GLM-5.3-Flash 已下架, 改为 GLM-4.7-Flash 0 元供给
+    # 2026-12-19: GLM-5.3-Flash 曾下架, 改为 GLM-4.7-Flash 0 元供给
+    # 2026-12-27: 直探 200, GLM-5.3-Flash 恢复供给 (见迁移 2026-12-27_v6x_modelscope_glm53flash_restore.py)
     assert "ZhipuAI/GLM-4.7-Flash" in models
-    assert "ZhipuAI/GLM-5.3-Flash" not in models
+    assert "ZhipuAI/GLM-5.3-Flash" in models
     # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役)
     assert "Qwen/Qwen3.8-27B" in models
     # 实测不可用/需流式的行不应录入
