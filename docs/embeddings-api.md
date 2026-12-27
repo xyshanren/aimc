@@ -1,13 +1,13 @@
 # Embeddings / Rerank 直通端点对接文档
 
-> 对接方权威口径。更新：2026-12-05（模型名解析规则补档 + 规范名清单按 registry 实况校正）；此前 2026-10-01（qwen3-vl 系列 image_tokens 计量修复 + 多模态格式实测规范）。
+> 对接方权威口径。更新：2026-12-27（多 provider 主备 + 日 token 用量上限降级）；此前 2026-12-05（模型名解析规则补档 + 规范名清单按 registry 实况校正）；2026-10-01（qwen3-vl 系列 image_tokens 计量修复 + 多模态格式实测规范）。
 
 ## 端点
 
 | 端点 | 格式 | 上游 |
 |------|------|------|
-| `POST /v1/embeddings` | OpenAI 兼容 | siliconflow（单渠道直通） |
-| `POST /v1/rerank` | Jina 兼容 | siliconflow（单渠道直通） |
+| `POST /v1/embeddings` | OpenAI 兼容 | 多 provider（siliconflow / modelscope_embed 等，按渠道 provider + priority 选优） |
+| `POST /v1/rerank` | Jina 兼容 | 多 provider + 额度上限跨模型降级（见下文） |
 
 鉴权与 `/v1/chat/completions` 一致（`Authorization: Bearer <key>`）；用量与费用照常入 `usage_logs`。
 
@@ -15,10 +15,40 @@
 
 网关收到 `model` 后按两步解析，**两步都落空才返回 404 `model_not_found`**（该 404 由网关生成，不是上游返回）：
 
-1. **规范名**（小写 slug）：查 `model_registry.raw_ids["siliconflow"]` → 换成上游原始名发出。
-2. **原始名兜底**：规范名查不到时，若 siliconflow 渠道存在 `price_snapshots.model` **精确同名**的价行，则原样透传（如 `BAAI/bge-m3`）。
+1. **规范名**（小写 slug）：查 `model_registry.raw_ids[provider]` → 换成上游原始名发出。
+   多 provider 并存时（如 `qwen3-embedding-4b` 同时有 `siliconflow` 与
+   `modelscope_embed`），取当前可用渠道中 **priority 最高** 的 provider（平手按
+   raw_ids 声明顺序）；该 provider 冷却/禁用时自动落回其余 provider。
+2. **原始名兜底**：规范名查不到时，若某可用渠道存在 `price_snapshots.model` **精确同名**的价行，则原样透传（如 `BAAI/bge-m3`）。
+
+两步都落空才返回 404 `model_not_found`（该 404 由网关生成，不是上游返回）。
 
 推论：**大写原始名同样可用**（`BAAI/bge-m3`、`Pro/BAAI/bge-m3`）；但**只有规范名在 `model_registry` 里有行时**小写写法才成立。规范名清单以 `model_registry`（modality=embedding）为唯一事实源，文档表格只是快照。
+
+## 多 provider 与用量上限降级（2026-12-27）
+
+- 新增魔搭自建部署渠道 `modelscope_embedding`（provider=`modelscope_embed`，priority=0，
+  低于 siliconflow(1)）：`Qwen/Qwen3-Embedding-4B-GGUF`（2560 维，与 SF
+  `Qwen/Qwen3-Embedding-4B` 实测余弦 0.99952 / 检索 Top-1 12/12 一致，可做主备）。
+  魔搭部署冷启动约 50s，稳态约 1s/批，忽略 `dimensions` 参数（固定 2560 维）。
+- `settings_runtime['embeddings_usage_caps']`（JSON，按规范名配置）：
+  ```json
+  {
+    "qwen3-embedding-4b": {"window": "daily_tokens", "limit": 5000000,
+                            "capped_providers": ["siliconflow"], "fallback_model": null},
+    "qwen3-reranker-4b": {"window": "daily_tokens", "limit": 5000000,
+                           "capped_providers": ["siliconflow"],
+                           "fallback_model": "baai-bge-reranker-v2-m3"}
+  }
+  ```
+  - 统计口径：`usage_logs` 窗口内该 provider 渠道 × 该模型 raw 名的
+    `input_tokens + output_tokens` 之和；达到 `limit` 后跳过 `capped_providers`
+  - 跳过后的行为：`fallback_model` 为空 → 落同规范名的下一个 provider
+    （embedding 落 `modelscope_embed`）；`fallback_model` 非空 → 改发 fallback
+    模型（rerank 跨模型降级到免费 `baai-bge-reranker-v2-m3`），响应头
+    `X-AIMC-Fallback-Model` 标识实际降级模型
+  - 所有候选 provider 均达上限且无 fallback → 429 `insufficient_quota` /
+    code `quota_exhausted`；配置缺失或读取失败 fail-open（按未配置处理）
 
 ## 可用模型
 
@@ -87,6 +117,11 @@
 
 ## 行为特性（对接方需知）
 
-- **无 failover**：单渠道直连设计，上游故障直接返回上游错误码；上游 429 会触发账号冷却（300s 基数指数退避），冷却期内该端点返回 503 `service_unavailable`。建议对接方做指数退避重试。
-- **无 AIMC 配额预检**：chat 链路的 rpm/tpm 预检不覆盖本端点，约束直接来自上游限流。
-- 计价按 siliconflow 渠道价行；`cached_input_price` 对 bge 系为 0（不支持 cache）。
+- **多 provider 主备，不做跨模型向量 failover**：同一规范名下同模型多部署可按 priority 主备；
+  不同 embedding 模型（向量空间不兼容）不能互为 failover。上游 429 会触发该账号冷却
+  （300s 基数指数退避），冷却期内落到同模型其他 provider，全部不可用才返回 503
+  `service_unavailable`。Rerank 可配 `fallback_model` 跨模型降级到免费 reranker
+  （cross-encoder 无索引状态，安全；注意不同 reranker 分数尺度不同，仅适合看排序名次）。
+- **无 AIMC 聊天配额预检**：chat 链路的 rpm/tpm 预检不覆盖本端点；用量上限由
+  `embeddings_usage_caps` 按日 token 配置（见上），除此之外约束来自上游限流。
+- 计价按各渠道价行；魔搭自建渠道为 0 元价行（source=manual）。
