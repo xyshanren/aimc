@@ -20,6 +20,13 @@ THINKING_FIELDS_TO_STRIP = (
     "extended_thinking",
 )
 
+# 2026-12-30: 分组内模型 reasoning_effort 最大公约数白名单.
+# 生产直探全部 5 组活跃成员 × 全部候选渠道: 除 "none" 外均返回 200
+# (none 会被 MiniMax M4 / M3.1-Flash 判 400 2013); 白名单外值一律丢弃不转发.
+REASONING_EFFORT_ALLOWED = frozenset({
+    "minimal", "low", "medium", "high", "xhigh", "max",
+})
+
 # P2-B (2026-08-20): drop_params 不会剥离这些字段 (无论 channel 怎么配置)
 # messages = 请求内容, model = 路由必需, stream = 传输模式
 ALWAYS_KEEP_PARAMS = frozenset({"messages", "model", "stream"})
@@ -193,6 +200,71 @@ def _inject_thinking_off(body_dict: dict) -> dict:
     out = dict(body_dict)
     out["enable_thinking"] = False
     return out
+
+
+def _extract_raw_reasoning_effort(body_dict: dict):
+    """提取客户端思考强度原始值: 顶层 reasoning_effort 优先, 回落 reasoning.effort.
+
+    ZCode / OpenAI Responses 客户端常传顶层 reasoning: {"effort": "high"},
+    而非 reasoning_effort; 两种形态统一在此提取.
+    """
+    raw = body_dict.get("reasoning_effort")
+    if raw is not None:
+        return raw
+    reasoning = body_dict.get("reasoning")
+    if isinstance(reasoning, dict):
+        return reasoning.get("effort")
+    return None
+
+
+def _normalize_reasoning_effort(raw) -> Optional[str]:
+    """规范化 reasoning_effort 候选值; 非白名单/非字符串返回 None."""
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().lower()
+    return value if value in REASONING_EFFORT_ALLOWED else None
+
+
+def _apply_reasoning_effort_policy(
+    body_dict: dict, strip_other_thinking_fields: bool = True,
+) -> tuple:
+    """2026-12-30: 分组模型 reasoning_effort 选择性透传 + reasoning.effort 翻译
+
+    返回 (out_dict, forwarded_value, dropped_raw):
+    - forwarded_value: 实际写回 body 的规范化值 (None = 无有效值)
+    - dropped_raw: 候选值存在但不在白名单 (e.g. "none") 时的原始值, 供日志
+
+    规则:
+    - 候选 = 顶层 reasoning_effort, 无则取 reasoning.effort;
+    - 规范化 (strip + lower) 后仅 REASONING_EFFORT_ALLOWED 内放行;
+    - strip_other_thinking_fields=True (渠道剥离模式): 先剥离全部 thinking 字段,
+      再只写回合法的 reasoning_effort; False (渠道全透传模式): 只做翻译/规范化,
+      不动其他字段.
+    - immutable: 无变化时返回原 dict.
+    """
+    raw = _extract_raw_reasoning_effort(body_dict)
+    normalized = _normalize_reasoning_effort(raw)
+    dropped = None
+    if raw is not None and normalized is None:
+        dropped = raw if isinstance(raw, str) else repr(raw)
+
+    if strip_other_thinking_fields:
+        has_thinking = any(k in body_dict for k in THINKING_FIELDS_TO_STRIP)
+        if not has_thinking and normalized is None:
+            return body_dict, None, dropped
+        out = {
+            k: v for k, v in body_dict.items()
+            if k not in THINKING_FIELDS_TO_STRIP
+        }
+        if normalized is not None:
+            out["reasoning_effort"] = normalized
+        return out, normalized, dropped
+
+    if normalized is not None and body_dict.get("reasoning_effort") != normalized:
+        out = dict(body_dict)
+        out["reasoning_effort"] = normalized
+        return out, normalized, dropped
+    return body_dict, normalized, dropped
 
 
 def _fill_reasoning_content(body: bytes) -> bytes:
@@ -812,6 +884,7 @@ async def forward_request(
     caller_id: Optional[int] = None,
     caller_key_id: Optional[int] = None,
     failed_channels: Optional[list] = None,
+    model_in_group: bool = False,
 ):
     """将请求透传到上游渠道
 
@@ -826,6 +899,8 @@ async def forward_request(
         caller_key_id: V4.8.1 — api_keys.id (从 request.state 透传), 写入 usage_logs.key_id
         failed_channels: V6.18 — 本跳之前已失败的渠道列表 (routes.py 累积),
                       落 usage_logs.failed_channels 供看板下钻失败链
+        model_in_group: 2026-12-30 — actual_model 是否属于某分组活跃成员;
+                      为 True 且全局开关开启时, 选择性透传白名单内 reasoning_effort
 
     Returns:
         StreamingResponse 或 JSONResponse
@@ -835,25 +910,62 @@ async def forward_request(
     # 替换 body.model = channel 支持的 model, 上游能识别
     actual_model = actual_model or requested_model
 
+    # 2026-12-30: 分组模型 reasoning_effort 最大公约数放行 (需全局开关开 + 模型在组)
+    _effort_passthrough = bool(
+        model_in_group and getattr(settings, "reasoning_effort_passthrough", True)
+    )
+    _forwarded_effort: Optional[str] = None
+
     # V4.6.4: thinking 剥离 (默认启用, channel.disable_thinking_pass_through=1)
     # 某些上游 (minimax deepthink) 即使不传 enable_thinking 也强制输出 thinking.
     # 剥离 request 里的 thinking/enable_thinking/reasoning_effort/extended_thinking 字段
     # → 节省 token + agent loop 更快
-    if channel.get("disable_thinking_pass_through", 1):
+    # 2026-12-30: 分组模型在剥离模式下选择性保留白名单内 reasoning_effort.
+    _strip_mode = bool(channel.get("disable_thinking_pass_through", 1))
+    if _strip_mode or _effort_passthrough:
         try:
             import json as _tjson
             _body_dict = _tjson.loads(body)
-            _stripped_body = _strip_thinking_fields(_body_dict)
-            if _stripped_body is not _body_dict:  # 有字段被剥离
-                _stripped = [k for k in THINKING_FIELDS_TO_STRIP if k in _body_dict]
-                body = _tjson.dumps(_stripped_body, ensure_ascii=False).encode("utf-8")
-                logger.info(f"[V4.6.4 thinking 剥离] channel={channel.get('name')} stripped={_stripped}")
+            if _effort_passthrough:
+                _new_body, _forwarded_effort, _dropped_effort = _apply_reasoning_effort_policy(
+                    _body_dict, strip_other_thinking_fields=_strip_mode,
+                )
+                if _new_body is not _body_dict:
+                    body = _tjson.dumps(_new_body, ensure_ascii=False).encode("utf-8")
+                    if _strip_mode:
+                        _stripped = [
+                            k for k in THINKING_FIELDS_TO_STRIP
+                            if k in _body_dict
+                            and not (k == "reasoning_effort" and _forwarded_effort)
+                        ]
+                        if _stripped:
+                            logger.info(
+                                f"[V4.6.4 thinking 剥离] channel={channel.get('name')} "
+                                f"stripped={_stripped}"
+                            )
+                    if _forwarded_effort:
+                        logger.info(
+                            f"[reasoning_effort 透传] channel={channel.get('name')} "
+                            f"model={actual_model} value={_forwarded_effort}"
+                        )
+                    if _dropped_effort is not None:
+                        logger.info(
+                            f"[reasoning_effort 丢弃] channel={channel.get('name')} "
+                            f"model={actual_model} value={str(_dropped_effort)[:64]}"
+                        )
+            else:
+                _stripped_body = _strip_thinking_fields(_body_dict)
+                if _stripped_body is not _body_dict:  # 有字段被剥离
+                    _stripped = [k for k in THINKING_FIELDS_TO_STRIP if k in _body_dict]
+                    body = _tjson.dumps(_stripped_body, ensure_ascii=False).encode("utf-8")
+                    logger.info(f"[V4.6.4 thinking 剥离] channel={channel.get('name')} stripped={_stripped}")
         except (json.JSONDecodeError, UnicodeDecodeError):
             pass  # 非 JSON body, 跳过
 
     # 思考控制 Phase B (2026-09-11): 渠道开 disable_thinking_inject=1 时
     # 注入 enable_thinking=false 压制模型原生思考 (agent 不传参场景).
     # 客户端显式传参不覆盖; 上游不认参数靠 drop_params 兜底.
+    # 2026-12-30: 已透传 reasoning_effort 时跳过注入, 避免两参数互相打架.
     if channel.get("disable_thinking_inject", 0):
         try:
             import json as _tjson
@@ -866,7 +978,8 @@ async def forward_request(
                 for m in (_body_dict.get("messages") or [])
                 if m.get("role") == "assistant"
             )
-            if not _has_cot:
+            _has_effort = bool(_forwarded_effort) or ("reasoning_effort" in _body_dict)
+            if not _has_cot and not _has_effort:
                 _injected_body = _inject_thinking_off(_body_dict)
                 if _injected_body is not _body_dict:  # 实际注入了
                     body = _tjson.dumps(_injected_body, ensure_ascii=False).encode("utf-8")

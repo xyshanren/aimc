@@ -160,6 +160,13 @@ class Settings(BaseSettings):
     max_fallback_retries: int = 2      # env: AIMC_MAX_FALLBACK_RETRIES (故障转移最大重试次数)
     request_timeout: float = 120.0     # env: AIMC_REQUEST_TIMEOUT (上游请求超时, 秒)
 
+    # === 思考强度参数透传 (2026-12-30) ===
+    # 默认开: 对属于分组活跃成员的模型, 选择性放行 reasoning_effort
+    # (白名单见 gateway.proxy.REASONING_EFFORT_ALLOWED; 同时把 reasoning.effort
+    # 翻译为 reasoning_effort), 其余 thinking 字段仍全部剥离.
+    # 0/false = 恢复旧行为 (全部剥离). env: AIMC_REASONING_EFFORT_PASSTHROUGH
+    reasoning_effort_passthrough: bool = True
+
     # === V4.9.3 (2026-08-25): 缓存诊断 A/B + 请求转录 ===
     # prompt_cache_inject_enabled: 全局开关 prompt cache 注入 (不影响 channel.supports_prompt_cache)
     #   False = 即使 channel 开了 supports_prompt_cache 也不注入, 用于 A/B 对比 "缓存是否降智"

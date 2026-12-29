@@ -464,6 +464,9 @@ async def chat_completions(request: Request):
             if _is_group_req
             else None
         ) or model
+        # 2026-12-30: 仅分组活跃成员模型放行 reasoning_effort (每跳按实际模型判定)
+        _groups_fn = getattr(route_engine, "groups_containing_model", None)
+        _model_in_group = bool(_groups_fn(actual_model)) if _groups_fn else False
         response = await forward_request(
             channel, body, request.headers,
             requested_model=model,
@@ -472,6 +475,7 @@ async def chat_completions(request: Request):
             caller_key_id=caller_key_id,
             # V6.18: 失败链 — 本跳之前已失败的跳 (逐跳累积, 终态那行带完整链)
             failed_channels=list(failed_channels) if failed_channels else None,
+            model_in_group=_model_in_group,
         )
 
         # P1-15: 429/5xx + 还有重试机会 -> 继续下一候选
