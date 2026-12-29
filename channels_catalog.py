@@ -256,9 +256,9 @@ RAW_ALIASES = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": "deepseek-flash",
     "deepseek-ai/DeepSeek-V4-Pro-0813": "deepseek-v4-pro",
     "ZhipuAI/GLM-5.2": "glm-5.2",
-    # 2026-12-19: /v1/models 曾下架 ZhipuAI/GLM-5.3-Flash (推理 503 no workers),
-    # 改由仍在架的 ZhipuAI/GLM-4.7-Flash 0 元供给 (tier:light 组现有成员)
-    "ZhipuAI/GLM-4.7-Flash": "glm-4.7-flash",
+    # 2026-12-30: 移除 ZhipuAI/GLM-4.7-Flash (2026-12-19 接入, 但 /v1/models 虽在架,
+    # 实测全部 429 code 1302/insufficient balance 从未成功 200, 生产历史 5 次全失败
+    # → 无效候选清理; glm-4.7-flash 仍由 glm_bigmodel 供给)
     # 2026-12-27: GLM-5.3-Flash 上游恢复 200 (直探实证), 重新接入 0 元供给
     "ZhipuAI/GLM-5.3-Flash": "glm-5.3-flash",
     # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役) — 实测在架 200
@@ -345,7 +345,7 @@ CHANNELS = [
             "tagline": "注册领魔粒, 免费调大参数模型",
             "description": (
                 "魔搭社区的免费推理服务：注册并绑定阿里云账号后，用全站激励积分"
-                "「魔粒」免费调用 DeepSeek-V4.1-Flash-1017 / GLM-5.3-Flash / GLM-4.7-Flash / Qwen3.8-27B 等"
+                "「魔粒」免费调用 DeepSeek-V4.1-Flash-1017 / GLM-5.3-Flash / Qwen3.8-27B 等"
                 "大参数模型；登录、做社区任务可继续获得魔粒。免费额度动态调整、"
                 "超额自动限流（AIMC 冷却自愈），可用模型以官网当日列表为准。"
             ),
@@ -362,9 +362,7 @@ CHANNELS = [
             ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "normal", "全天", 0.0, 0.0),
             ("deepseek-ai/DeepSeek-V4-Pro-0813", "normal", "全天", 0.0, 0.0),
             ("ZhipuAI/GLM-5.2", "normal", "全天", 0.0, 0.0),
-            # 2026-12-19: GLM-5.3-Flash 曾下架 (2026-12-27 恢复 200 重新供给);
-            # 新增在架的 GLM-4.7-Flash (tier:light 0 元供给, 规范名行另由迁移补)
-            ("ZhipuAI/GLM-4.7-Flash", "normal", "全天", 0.0, 0.0),
+            # 2026-12-30: 移除 ZhipuAI/GLM-4.7-Flash (接入后实测全 429/never 200, 无效候选清理)
             # 2026-12-27: 上游恢复 200 (直探实证) — 恢复 0 元供给
             ("ZhipuAI/GLM-5.3-Flash", "normal", "全天", 0.0, 0.0),
             # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役) — 实测在架 200 + JSON 合规

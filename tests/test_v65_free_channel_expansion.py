@@ -37,7 +37,8 @@ def test_manual_import_modelscope_config():
     assert "ZhipuAI/GLM-5.2" in models
     # 2026-12-19: GLM-5.3-Flash 曾下架, 改为 GLM-4.7-Flash 0 元供给
     # 2026-12-27: 直探 200, GLM-5.3-Flash 恢复供给 (见迁移 2026-12-27_v6x_modelscope_glm53flash_restore.py)
-    assert "ZhipuAI/GLM-4.7-Flash" in models
+    # 2026-12-30: GLM-4.7-Flash 实测全 429/从未 200, 无效候选清理 (迁移 2026_12_30_v6x_modelscope_drop_glm47flash.py)
+    assert "ZhipuAI/GLM-4.7-Flash" not in models
     assert "ZhipuAI/GLM-5.3-Flash" in models
     # 2026-12-22: tier:balanced 补位 (MiniMax M3 退役)
     assert "Qwen/Qwen3.8-27B" in models
@@ -49,7 +50,7 @@ def test_manual_import_modelscope_config():
     # 2026-10-19 上游撤供 (400 no provider supported, 2026-09-14 实测时仍可用)
     assert "Qwen/Qwen3-Next-80B-A3B-Instruct" not in models
     assert "Qwen/Qwen3-235B-A22B" not in models
-    # GLM-4.7-Flash 2026-12-19 起已上架 (0 元供给, 替代下架的 GLM-5.3-Flash)
+    # GLM-4.7-Flash 2026-12-30 起已从 modelscope 价行移除 (无效候选, 仍由 glm_bigmodel 供给)
     for row in cfg["prices"]:
         assert row[1] == "normal" and row[2] == "全天"
         assert row[3] == 0.0 and row[4] == 0.0
