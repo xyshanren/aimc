@@ -322,7 +322,7 @@ def test_write_suggestions_dedupes(db_session):
 # ============================================================ dashboard API
 
 def test_usage_suggestions_api_filters_by_source(db_session, monkeypatch):
-    import dashboard.routes as dr
+    import dashboard.api.eval as dr  # C1 拆分后: 评测端点在 api/eval.py
     import evaluation.usage_feedback as uf
     from db.models import ModelChangeSuggestion
 
@@ -349,7 +349,7 @@ def test_usage_suggestions_api_filters_by_source(db_session, monkeypatch):
 
 
 def test_usage_suggestions_run_endpoint(monkeypatch):
-    import dashboard.routes as dr
+    import dashboard.api.eval as dr  # C1 拆分后: 评测端点在 api/eval.py
     calls = []
 
     async def _fake():

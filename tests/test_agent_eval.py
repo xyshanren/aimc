@@ -474,7 +474,7 @@ def test_eval_page_on_demand_refresh():
     assert "/dashboard/api/eval/running" in src
     assert "function scheduleEvalPoll()" in src and "function stopEvalPoll()" in src
     assert "_pageTimer = page.ms ? setInterval(runAll, page.ms) : null;" in src
-    routes = (PROJECT_ROOT / "dashboard" / "routes.py").read_text(encoding="utf-8")
+    routes = (PROJECT_ROOT / "dashboard" / "api" / "eval.py").read_text(encoding="utf-8")  # C1 拆分后
     assert '@router.get("/api/eval/running")' in routes
     assert '_USAGE_FEEDBACK_RUNNING = True' in routes and '_USAGE_FEEDBACK_RUNNING = False' in routes
 

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-import dashboard.routes as dash_routes
+import dashboard.api.intel as dash_routes  # C1 拆分后: 周报端点在 api/intel.py
 
 
 PAYLOAD = (

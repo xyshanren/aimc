@@ -48,7 +48,7 @@ _install_mock_env()
 
 async def test_dashboard_page_injects_mtime_version(tmp_path, monkeypatch):
     """有资源文件 → index.html 的 /static/app.js 与 style.css 注入 ?v=<mtime>"""
-    import dashboard.routes as dr
+    import dashboard.api.pages as dr  # C1 拆分后: STATIC_DIR/dashboard_page 在 api/pages.py
 
     (tmp_path / "index.html").write_text(
         '<script src="/static/app.js"></script>'
@@ -70,7 +70,7 @@ async def test_dashboard_page_injects_mtime_version(tmp_path, monkeypatch):
 
 async def test_dashboard_page_no_inject_when_assets_missing(tmp_path, monkeypatch):
     """缺资源文件 → 原样输出 (不注入, 不报错)"""
-    import dashboard.routes as dr
+    import dashboard.api.pages as dr  # C1 拆分后: STATIC_DIR/dashboard_page 在 api/pages.py
 
     (tmp_path / "index.html").write_text(
         '<script src="/static/app.js"></script>', encoding="utf-8")
@@ -85,7 +85,7 @@ async def test_dashboard_page_no_inject_when_assets_missing(tmp_path, monkeypatc
 
 async def test_dashboard_page_version_changes_on_mtime_bump(tmp_path, monkeypatch):
     """mtime 变化 → 版本号变化 (浏览器缓存击穿的充要条件)"""
-    import dashboard.routes as dr
+    import dashboard.api.pages as dr  # C1 拆分后: STATIC_DIR/dashboard_page 在 api/pages.py
 
     (tmp_path / "index.html").write_text(
         '<script src="/static/app.js"></script>', encoding="utf-8")

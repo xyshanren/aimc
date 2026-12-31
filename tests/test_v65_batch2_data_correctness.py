@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-import dashboard.routes as dash_routes
+import dashboard.api.usage as dash_routes  # C1 拆分后: group_routing 在 api/usage.py
 import intelligence.differ as differ_mod
 import intelligence.healer as healer_mod
 from db.models import Base

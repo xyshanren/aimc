@@ -34,8 +34,10 @@
 │  └────────────────────────────────────────────────────────┘ │
 ├──────────────────────────────────────────────────────────────┤
 │  看板层  dashboard/ (同进程, 挂 /dashboard + /static)         │
-│  routes.py    69 个端点 (channels/accounts/keys/usage/cost/  │
-│               intel/sources/suggestions/cooldown/ops/settings)│
+│  api/         按域拆 9 个 router (C1 2027-01-01; 83 端点)     │
+│               common / pages / channels / usage / accounts /  │
+│               suggestions / intel / keys / settings / eval    │
+│  routes.py    聚合入口 (router + 旧导入名 re-export, 兼容)     │
 │  static/      index.html + app.js + style.css (零框架, 6 页)  │
 ├──────────────────────────────────────────────────────────────┤
 │  情报层  intelligence/ (同进程, APScheduler)                  │
@@ -285,10 +287,24 @@ POST /v1/embeddings, POST /v1/rerank
 | benchmark | 5 | 榜单（LMSYS/SuperCLUE/ArtificialAnalysis/LiveBench/OpenCompass） |
 | web_page | 4 | 厂商首页/活动页 |
 
-### `dashboard/routes.py` — 看板 API（67 端点）
+### `dashboard/api/*` — 看板 API（83 端点；C1 2027-01-01 拆分）
 
-按功能分：auth/page(5) / channels(3) / accounts(8) / cooldown(4) / users·keys·用量(12)
-/ intel·sources·建议·审批·报告(27) / ops·请求日志·设置(8)。
+原 `dashboard/routes.py`（4863 行单文件）按域拆为 9 个 router 子模块 + `common.py`（共享 helpers/常量），
+`dashboard/routes.py` 保留为聚合入口（`router` + 旧导入名 re-export，测试/onboarding 兼容）：
+
+| 模块 | 端点 |
+|---|---|
+| `api/pages.py` | 页面 + 登录鉴权（`/dashboard`、`/login`、`/api/auth/*`） |
+| `api/channels.py` | 渠道 / 价格 / registry（`/api/channels*`、`/api/prices`、`/api/registry/*`） |
+| `api/usage.py` | 用量 / 成本 / 请求日志（`/api/usage/*`、`/api/requests*`、`/api/cache/stats`、`/api/data-freshness`、`/api/stats/*`） |
+| `api/accounts.py` | 账号 / 冷却 / 待处理（`/api/accounts*`、`/api/cooldown*`、`/api/pending-summary`） |
+| `api/suggestions.py` | 建议中心 / 价行建议（`/api/suggestions*`、`/api/price-suggestions*`） |
+| `api/intel.py` | 情报 / 采集源 / 优惠审查 / 周报（`/api/promotions*`、`/api/sources*`、`/api/pending-review*`、`/api/promotion-reviews*`、`/api/reports*`、`/api/cross-source/*`、`/api/ops/auto-join-metrics`） |
+| `api/keys.py` | 用户 Key（`/api/keys*`） |
+| `api/settings.py` | 设置 / 缓存刷新 / 任务健康（`/api/settings/*`、`/api/cache/refresh`、`/api/jobs/health`） |
+| `api/eval.py` | 评测（`/api/eval/*`） |
+
+`api/__init__.py` 聚合 router（prefix `/dashboard`）；拆分前后 OpenAPI 路由表完全一致（109 条）。
 完整清单与前后端对应见 [api.md](api.md)；agent/CLI 契约见 [../agent-api.md](../agent-api.md)。
 
 ## 4. 模块依赖图
@@ -318,7 +334,7 @@ main.py ──► gateway/app.py ──► gateway/{routes,embeddings,middleware
  gateway ──► intelligence: proxy→alerter, router→recency  (延迟 import)
  intelligence ──► gateway: scheduler→router.refresh_cache, channel_health→cooldown
 
- dashboard/routes.py ──► gateway/{router,cooldown,middleware,error_classifier}
+ dashboard/api/* ──► gateway/{router,cooldown,middleware,error_classifier}
                     └──► intelligence/{alerter,channel_health,cross_source_validator,healer}
                     └──► scripts/{apply_suggestions,expire_accounts}   (反向依赖 scripts)
  所有层 ──► db/{models,crud,engine}

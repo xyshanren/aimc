@@ -186,3 +186,13 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
 - `dashboard/ops.py`：`EXTERNAL_TIMERS` 改读 `EXTERNAL_SPECS`（与注册表同源）。
 - 测试：`tests/test_job_registry.py` 4 项（id 唯一/trigger 可用/外部 spec/register_core_jobs/ops 同源）。
 - 下一步：C（C1 routes 拆分 → C2 待审源统一 → C3 channel quirks → C4 配置收敛 → C5 观察卡）。
+
+### 7.2 Phase C1（2027-01-01 同日）：`dashboard/routes.py` 按域拆分
+
+- 4863 行单文件 → `dashboard/api/` 9 个 router 子模块（`pages / channels / usage / accounts /
+  suggestions / intel / keys / settings / eval`）+ `common.py`（共享 helpers/常量）；`dashboard/routes.py`
+  保留为聚合入口（`router` + 旧导入名 re-export，测试/onboarding 兼容）。
+- 纯机械搬迁：83 个端点 + 104 个函数逐一搬运，拆分前后 OpenAPI 路由表完全一致（109 条 method+path diff 为空）；
+  同步 `STATIC_DIR` / `REPORTS_DIR` 路径（深一层）。`api/__init__.py` 聚合 prefix `/dashboard`。
+- 文档：`docs/dev/architecture.md` 看板层小节更新。
+- 下一步：C2 待审源统一（`promotion` / `capability` 进 `/api/suggestions/unified`）。
