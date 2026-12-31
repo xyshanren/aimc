@@ -130,10 +130,33 @@
    - `capability`（`model_capabilities_log` approved=0）→ 批准/拒绝沿用现有语义
    - 看板「建议中心」卡与顶栏 badge 自然覆盖；情报页原卡片可保留为筛选视图或撤掉
 2. **只读观察类归入统一运维入口**（A 的 `/api/ops/status` 或 `/api/ops/observations`）：
-   发现但不可路由（服务端算好，替代前端 3 端点合成）、自动入组观察 → 运维页「系统总览」区块；
-   情报页/评测页保留跳转。
+   发现但不可路由（服务端算好，替代前端 3 端点合成）→ 运维页「系统总览」区块；
+   **自动入组观察**见 §6.3（建议撤卡，只在总览留一个数字）；情报页/评测页保留跳转。
 3. **使用数据回流修正**：列表已进建议中心（origin=usage_feedback），评测页卡片保留「生成建议」按钮即可
    （或改为跳转建议中心）。
 
 修订后的 C 序列：C1 `dashboard/routes.py` 拆分 → C2 待审源统一（promotion/capability 进 unified）→
 C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览（可随 A 一起做）。
+
+### 6.3 自动入组观察：已完成使命，建议撤卡
+
+- 出身：V6.3 F3（2026-09-05）埋点，5 组指标服务 `AUTO_JOIN_NON_T0` 决策（S1–S4）。
+  **决策已于 2026-09-11 落定**（V6.4 S3：`AUTO_JOIN_NON_T0=True` + `AUTO_JOIN_MIN_CONFIDENCE=0.9`）→ 使命完成。
+- 生产数据（2027-01-01 查）：`model_capabilities_log` 的 `ai_infer` 行 **pending=0**；最近一条 `ai_infer`
+  记录 2026-12-05（create/tier -1），此前 2026-11-02（metadata -1）；近 30 天全表仅 9 行（多为 manual）。
+  2026-10-12 起 Playwright 促销采集源已停用，intel_auto 的 `ai_infer` 产出基本停止。
+- 建议：**撤掉运维页「自动入组观察」卡**（数据全零、无决策用途）；`GET /api/ops/auto-join-metrics`
+  端点保留（向后兼容/脚本）；在 `/api/ops/status` 留一个 `pending_ai_infer` 计数（当前 0）。
+  若将来重新启用 intel 采集、需要再看自动入组效果，可从端点直接恢复卡片。
+
+### 6.4 周报：归入运维总览（只做状态条目，不动周报查看页）
+
+- 现状：`aimc-weekly-report-system.timer`（周一 09:00）→ `scripts/generate_weekly_report.py`
+  聚合 + 生成 → `/opt/aimc/reports/weekly_<date>.md` + `weekly-latest.md` → `publish_report.py` 推送（best-effort）。
+  看板在**情报页**有周报查看（`/api/reports`、`/api/reports/latest`）。
+- **建议**：运维总览加一个「周报」状态条目（不是搬查看页）：最近一期文件/生成时间、timer 下次触发、
+  **推送状态**（成功/失败/原因），并给跳转链接到现有周报查看页；`/api/ops/jobs` 里把周报 timer 作为外部任务展示。
+- **顺带发现（已存在，非本次引入）**：飞书周报推送自 **2026-11-01 起连续失败** 10 次，
+  错误 `code=19022 "Ip Not Allowed"`（机器人 IP 白名单未放行 tx-ai 出口 IP）；周报文件仍正常落盘
+  （`weekly_2026-12-21.md` 等），只是推送静默失败（best-effort 忽略退出码）。运维总览的「推送状态」
+  正好能把这种静默失败暴露出来；修复需在飞书机器人后台加 IP 白名单（或换推送渠道），属运维动作。
