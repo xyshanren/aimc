@@ -3893,7 +3893,7 @@ const PAGE_ROUTES = {
     // 注意: 情报页三张审批卡必须留在轮询 — 批准/拒绝只做本地 card.remove(), 卡间联动全靠轮询.
     channels: { title: '渠道', ms: 30000, loaders: [loadChannelsCard], once: [loadUnpricedCard, loadPricesCard, loadRegistryModelsCard, loadRegistryGroupsCard] },
     intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadPromotionReviewsCard, loadPendingReviewCard, loadPriceSuggestionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
-    ops:      { title: '运维', ms: 60000, loaders: [loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard, loadAutoJoinMetrics], once: [loadUserKeys, loadSources, renderMetricDefs] },
+    ops:      { title: '运维', ms: 60000, loaders: [loadOpsOverview, loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测页 = P3 用量回流 + Agent 边界评测 (静态题库评测已下线 V6.24)。
     // 2026-12-18: 改为按需刷新 — 进页/切回拉一次, 不再 20s 常驻轮询 (数据只在
     // 手动触发后台任务或周级调度时变); 有任务在跑时由 scheduleEvalPoll 5s 跟进度。
@@ -4175,6 +4175,82 @@ document.addEventListener('keydown', (e) => {
 // 本卡转为持续监控. Playwright 促销采集 2026-10-12 下线后 auto-join 源
 // (announcement/benchmark) 已停, 仅 httpx model_list registry 元信息更新在跑.
 // ============================================================
+
+// V6.x (2027-01-01, Phase A): 运维页「系统总览」— 单端点 /api/ops/status
+// 调度器健康 / 外部 systemd timer (只读) / 备份 / 周报 / 待处理计数 / 观察 (不可路由)
+async function loadOpsOverview() {
+    const body = document.getElementById('ops-overview-body');
+    const badge = document.getElementById('ops-overview-badge');
+    if (!body) return;
+    try {
+        const resp = await authFetch('/dashboard/api/ops/status');
+        if (!resp.ok) {
+            body.innerHTML = '<p class="text-danger">加载失败: HTTP ' + resp.status + '</p>';
+            return;
+        }
+        const d = await resp.json();
+        const sched = d.scheduler || {};
+        const h = sched.health || {};
+        const counts = d.counts || {};
+        const unr = d.unroutable || {};
+        const backups = d.backups || {};
+        const weekly = d.weekly_report || {};
+        const push = weekly.push;
+        const chips = [];
+        chips.push(sched.running
+            ? '<span class="badge badge-info">调度器运行中</span>'
+            : '<span class="badge badge-danger">调度器未运行</span>');
+        chips.push('<span class="badge">job ' + (sched.jobs_total || 0) + '</span>');
+        chips.push('<span class="badge">healthy ' + (h.healthy || 0) + '</span>');
+        if (h.warning) chips.push('<span class="badge badge-warn">warning ' + h.warning + '</span>');
+        if (h.stale) chips.push('<span class="badge badge-danger">stale ' + h.stale + '</span>');
+        if (h.unknown) chips.push('<span class="badge">unknown ' + h.unknown + '</span>');
+        if (counts.needs_human) chips.push('<span class="badge badge-danger">需人工 ' + counts.needs_human + '</span>');
+        if (counts.cooldown) chips.push('<span class="badge badge-warn">冷却中 ' + counts.cooldown + '</span>');
+        let html = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">'
+            + chips.join('') + '</div>';
+        if (badge) badge.textContent = d.version || '—';
+
+        html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">外部定时器 (systemd · 只读)</div>';
+        html += '<table class="data-table" style="width:100%;font-size:12px;"><thead><tr>'
+            + '<th>任务</th><th>计划</th><th>状态</th><th>上次触发</th><th>下次触发</th></tr></thead><tbody>';
+        for (const t of (d.timers || [])) {
+            html += '<tr><td>' + esc(t.name) + '</td><td>' + esc(t.schedule || '—') + '</td>'
+                + '<td>' + (t.available === false ? '不可用' : esc(t.active || '—')) + '</td>'
+                + '<td class="text-muted">' + esc(t.last_run || '—') + '</td>'
+                + '<td class="text-muted">' + esc(t.next_run || '—') + '</td></tr>';
+        }
+        html += '</tbody></table>';
+
+        const latest = backups.latest || {};
+        html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">备份</div>';
+        html += '<div style="font-size:12px;">心跳: <code>' + esc(backups.last_ok_at || '—') + '</code>'
+            + ' · 本地 ' + (backups.count || 0) + ' 份 · 最新 <code>' + esc(latest.name || '—') + '</code></div>';
+
+        html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">周报</div>';
+        let pushTxt = '<span class="text-muted">无推送记录</span>';
+        if (push) {
+            pushTxt = (push.ok ? '<span class="text-success">推送成功</span>' : '<span class="text-danger">推送失败</span>')
+                + ' (' + esc(push.channel || '?') + ', ' + esc(push.at || '?') + ')';
+        }
+        html += '<div style="font-size:12px;">最新: <code>' + esc(weekly.latest || '—') + '</code>'
+            + ' (' + esc(weekly.latest_mtime || '—') + ') · ' + pushTxt + '</div>';
+
+        html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">待处理 / 观察</div>';
+        html += '<div style="font-size:12px;">待审建议 ' + (counts.pending_suggestions || 0)
+            + ' · 待确认能力变更(ai_infer) ' + (counts.pending_ai_infer || 0)
+            + ' · 优惠审查 ' + (counts.pending_promotions || 0)
+            + ' · 不可路由 ' + (unr.count || 0)
+            + ' (在活跃组 <b class="text-danger">' + ((unr.a_in_group || []).length) + '</b>)</div>';
+        if ((unr.a_in_group || []).length) {
+            html += '<div class="text-muted" style="font-size:11px;">不可路由(在活跃组): '
+                + unr.a_in_group.map(esc).join(', ') + '</div>';
+        }
+        body.innerHTML = html;
+    } catch (e) {
+        body.innerHTML = '<p class="text-danger">系统总览加载失败: ' + esc(String(e)) + '</p>';
+    }
+}
 
 async function loadAutoJoinMetrics() {
     const container = document.getElementById('auto-join-metrics-list');

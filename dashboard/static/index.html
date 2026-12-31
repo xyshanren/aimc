@@ -362,6 +362,16 @@
         <section class="page" id="page-ops">
             <div class="card">
                 <div class="card-title">
+                    <span class="card-title-main">系统总览 <span id="ops-overview-badge" class="badge">—</span></span>
+                    <span class="card-title-sub">调度器 · 外部定时器 (只读) · 备份 · 周报 · 待处理 · 观察</span>
+                    <button class="btn btn-sm" onclick="loadOpsOverview()">刷新</button>
+                </div>
+                <div class="card-body" id="ops-overview-body">
+                    <div class="loading">加载中…</div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="card-title">
                     <span class="card-title-main">调度任务健康 <span id="jobs-health-count" class="badge">0</span></span>
                     <span class="card-title-sub">数据新鲜度 · 失败现场 · 耗时 — 原「数据新鲜度」卡已并入 (2026-11-04)</span>
                 </div>
@@ -472,21 +482,6 @@
                     </div>
                     <div id="sources-list" class="scroll-y-300">
                         <p class="loading">点击刷新加载…</p>
-                    </div>
-                </div>
-            </div>
-            <div class="card">
-                <div class="card-title">
-                    <span class="card-title-main">自动入组观察</span>
-                    <span class="card-title-sub" id="aj-metrics-range">V6.3 埋点 · 纯只读 · 近 14 天</span>
-                </div>
-                <div class="card-body">
-                    <div class="accounts-toolbar">
-                        <button class="btn btn-sm" onclick="loadAutoJoinMetrics()">刷新</button>
-                        <span id="aj-metrics-meta" class="meta"></span>
-                    </div>
-                    <div id="auto-join-metrics-list">
-                        <p class="loading">加载中…</p>
                     </div>
                 </div>
             </div>

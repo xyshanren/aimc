@@ -204,6 +204,31 @@ curl -X POST http://localhost:18080/dashboard/api/suggestions/apply-all \
   -d '{"min_confidence":0.5,"reviewed_by":"dashboard_user"}'
 ```
 
+### GET /dashboard/api/ops/status（V6.x，2027-01-01，Phase A）
+
+统一运维入口「系统总览」—— 单端点聚合：`version`（git 短 commit）、`scheduler`（running / jobs_total /
+health 计数 healthy/warning/stale/unknown）、`timers`（3 个 systemd timer 只读状态：active / last_run /
+next_run）、`backups`（本地最新 + 心跳 `.last_backup_ok`）、`weekly_report`（最新周报 + 推送状态
+`.last_publish.json`）、`counts`（cooldown / needs_human / pending_ai_infer / pending_promotions /
+pending_suggestions）、`unroutable`（发现但不可路由：a_in_group / b_other / c_raw_only）。
+
+### GET /dashboard/api/ops/jobs
+
+统一任务清单：`process`（APScheduler 进程内 job，含 last_run/last_success/last_error/health）+
+`external`（3 个 systemd timer，只读，`runnable=false`）。
+
+### GET /dashboard/api/ops/backups
+
+`local`（本地 `backups/` 列表 + 心跳）+ `cos`（COS `aimc-bp/` 列表，best-effort，配置缺失/网络失败
+时 `available=false`）。
+
+### POST /dashboard/api/ops/jobs/{job_id}/run
+
+进程内任务立即执行（往 APScheduler 追加一次性 `date` job）。**外部 systemd timer 只读，返回 400**
+（保持 systemd 定时触发，不开触发 API）。
+
+CLI：`python scripts/aimc.py ops status|jobs|backups|run <job_id>`。
+
 ### GET /dashboard/api/suggestions/unified（V6.x，2026-12-31）
 
 建议中心多源统合：`model_change_suggestions`（model）+ `group_change_suggestions`（group）+

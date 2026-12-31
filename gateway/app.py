@@ -185,6 +185,10 @@ def create_app() -> FastAPI:
     from dashboard.onboarding import router as onboarding_router
     app.include_router(onboarding_router)
 
+    # V6.x (2027-01-01): 统一运维入口 (/api/ops/status · /jobs · /backups · /jobs/{id}/run)
+    from dashboard.ops import router as ops_router
+    app.include_router(ops_router)
+
     # 挂载 Dashboard 静态文件
     # V6.8/公网部署 (2026-09-18): 静态资源 7 天强缓存 — 经 CF 隧道/慢链路时
     # 消除每次体检式的 304 往返 (ETag 仍保留供 max-age 过期后协商)。文件名

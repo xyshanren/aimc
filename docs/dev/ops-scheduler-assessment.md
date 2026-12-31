@@ -160,3 +160,16 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
   错误 `code=19022 "Ip Not Allowed"`（机器人 IP 白名单未放行 tx-ai 出口 IP）；周报文件仍正常落盘
   （`weekly_2026-12-21.md` 等），只是推送静默失败（best-effort 忽略退出码）。运维总览的「推送状态」
   正好能把这种静默失败暴露出来；修复需在飞书机器人后台加 IP 白名单（或换推送渠道），属运维动作。
+
+## 7. 实施记录（2027-01-01，Phase A 已落地）
+
+- `dashboard/ops.py`（新）：`GET /api/ops/status`（单端点总览）、`GET /api/ops/jobs`（进程内 + 3 个
+  systemd timer 只读）、`GET /api/ops/backups`（本地 + COS 列表）、`POST /api/ops/jobs/{id}/run`（仅进程内，
+  外部 timer 400）；`gateway/app.py` 注册。DB 读用同步 `Session.query`（与 `db/job_health_ops.py` 同口径）。
+- `db/job_health_ops.py`：抽 `interval_for_job` / `classify_health`（`/api/jobs/health` 与 ops 总览同口径）。
+- `scripts/publish_report.py`：推送后写 `reports/.last_publish.json`（at/channel/ok/report），总览「周报」条目读它。
+- 看板：运维页顶部新增「系统总览」卡（`loadOpsOverview`）；撤「自动入组观察」卡（端点保留，总览里
+  `pending_ai_infer` 计数）；`/api/ops/jobs` 外部 timer 只读展示。
+- CLI：`scripts/aimc.py ops status|jobs|backups|run <job_id>`。
+- 测试：`tests/test_ops_entry.py` 8 项。
+- 下一步：B（调度注册表 `intelligence/job_registry.py` + start_scheduler 遍历注册表 + 外部 timer 入册）。

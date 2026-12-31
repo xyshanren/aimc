@@ -15,9 +15,11 @@
 """
 import argparse
 import asyncio
+import json
 import logging
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -36,6 +38,20 @@ logger = logging.getLogger(__name__)
 
 REPORTS_DIR = Path(__file__).resolve().parent.parent / "reports"
 NOTIFICATION_TITLE = "AIMC 周报"
+
+
+def _write_publish_marker(channel: str, ok: bool, report_path: Path) -> None:
+    """V6.x 2027-01-01: 写推送状态 marker — 运维总览「周报」条目读它 (推送静默失败可见)"""
+    try:
+        marker = REPORTS_DIR / ".last_publish.json"
+        marker.write_text(json.dumps({
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "channel": channel,
+            "ok": bool(ok),
+            "report": report_path.name if report_path else None,
+        }, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        logger.debug("写周报推送状态 marker 失败 (非致命): %s", e)
 
 
 def extract_summary(report_path: Path) -> Optional[str]:
@@ -245,6 +261,7 @@ async def publish(
 
     if channel == "log":
         logger.info("[PUBLISH-log]\n%s", summary)
+        _write_publish_marker(channel, True, report_path)
         return True
 
     handler = CHANNEL_HANDLERS.get(channel)
@@ -254,9 +271,11 @@ async def publish(
             "(available: log,bark,serverchan,feishu)",
             channel,
         )
+        _write_publish_marker(channel, False, report_path)
         return False
 
     result = await handler(summary)
+    _write_publish_marker(channel, bool(result), report_path)
     if not result:
         # 推送失败但周报已生成落盘 — 不拖垮退出码（文件在 reports/ 下可查）
         logger.warning(

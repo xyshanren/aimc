@@ -247,6 +247,24 @@ def cmd_cache_refresh(args):
     _output(api_call(args, "POST", "/dashboard/api/cache/refresh"))
 
 
+# ---- ops (V6.x 2027-01-01 统一运维入口) ----
+
+def cmd_ops_status(args):
+    _output(api_call(args, "GET", "/dashboard/api/ops/status"))
+
+
+def cmd_ops_jobs(args):
+    _output(api_call(args, "GET", "/dashboard/api/ops/jobs"))
+
+
+def cmd_ops_backups(args):
+    _output(api_call(args, "GET", "/dashboard/api/ops/backups"))
+
+
+def cmd_ops_run(args):
+    _output(api_call(args, "POST", f"/dashboard/api/ops/jobs/{args.job_id}/run"))
+
+
 # ============================================================
 # 参数树
 # ============================================================
@@ -337,6 +355,18 @@ def build_parser() -> argparse.ArgumentParser:
     ca_st.add_argument("--days", type=int, default=7)
     ca_st.set_defaults(func=cmd_cache_stats)
     ca_sub.add_parser("refresh", help="立即刷新路由缓存").set_defaults(func=cmd_cache_refresh)
+
+    o = sub.add_parser("ops", help="统一运维入口 (系统总览 / 任务 / 备份)")
+    o_sub = o.add_subparsers(dest="action", required=True)
+    o_sub.add_parser("status", help="系统总览 (调度器/定时器/备份/周报/待处理)").set_defaults(
+        func=cmd_ops_status)
+    o_sub.add_parser("jobs", help="统一任务清单 (进程内 + systemd timer 只读)").set_defaults(
+        func=cmd_ops_jobs)
+    o_sub.add_parser("backups", help="本地备份 + COS 列表 + 心跳").set_defaults(
+        func=cmd_ops_backups)
+    o_run = o_sub.add_parser("run", help="进程内任务立即执行 (外部 timer 只读)")
+    o_run.add_argument("job_id")
+    o_run.set_defaults(func=cmd_ops_run)
 
     return p
 

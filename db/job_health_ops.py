@@ -33,6 +33,45 @@ logger = logging.getLogger(__name__)
 MAX_PLAUSIBLE_DURATION_MS = 3_600_000
 
 
+def interval_for_job(job_id: str):
+    """任务真实周期 (秒) — 周期感知健康判定用 (V6.23m 2026-12-06).
+
+    batch_crawl_* 的 id 后缀就是秒数; weekly_*/monthly_* 前缀固定周期;
+    未知周期 job (探活/对账等高频) 返回 None (调用方回落固定阈值)。
+    """
+    if job_id.startswith("batch_crawl_"):
+        tail = job_id.rsplit("_", 1)[-1]
+        if tail.isdigit():
+            return float(tail)
+    if job_id.startswith("weekly_"):
+        return 7 * 86400.0
+    if job_id.startswith("monthly_"):
+        return 30 * 86400.0
+    return None
+
+
+def classify_health(job_id: str, last_success_at, now) -> str:
+    """job 健康分级 (healthy/warning/stale/unknown), 周期感知.
+
+    与 /api/jobs/health (dashboard/routes.py) 同口径; ops 总览复用本函数。
+    """
+    if last_success_at is None:
+        return "unknown"
+    age = (now - last_success_at).total_seconds()
+    iv = interval_for_job(job_id)
+    if iv:
+        if age <= iv * 1.5:
+            return "healthy"
+        if age <= iv * 4:
+            return "warning"
+        return "stale"
+    if age < 86400:
+        return "healthy"
+    if age < 3 * 86400:
+        return "warning"
+    return "stale"
+
+
 def reconcile_job_health(live_job_ids: set[str]) -> tuple[int, int]:
     """对账 job_health: 删除死行 + 清理 >1h 的垃圾耗时。
 
