@@ -93,6 +93,14 @@ class Channel(Base):
         Integer, nullable=False, server_default="0",
         comment="0=不改 (默认), 1=转发前清洗 tool_call/tool_result 配对 (MiniMax 2013 兜底)",
     )
+    # V6.x (2026-12-31): sensenova 对 assistant 消息同时带 reasoning + reasoning_content
+    # 返 400 "inference request is invalid" (双账号直探: 单独任一字段 200, 双字段 400).
+    # Hermes agent 历史正是双字段形态. 置 1 时 proxy 转发前删除并存的非标准 reasoning
+    # 字段 (保留 reasoning_content, 上游实测 200)
+    sanitize_message_reasoning = Column(
+        Integer, nullable=False, server_default="0",
+        comment="0=不改 (默认), 1=转发前删除与 reasoning_content 并存的 assistant.reasoning (sensenova 400 兜底)",
+    )
     # P2-B (2026-08-20): 按 channel 剥离不支持的上游参数 (deny-list)
     # JSON-as-text 存 list[str], e.g. '["reasoning_effort","max_tokens"]'
     # proxy 层在 thinking strip 之后过滤 body 顶层字段, messages/model/stream 永远保留

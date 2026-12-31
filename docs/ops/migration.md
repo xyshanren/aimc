@@ -66,6 +66,7 @@ AIMC 当前有 **35 个 migration 脚本**（`db/migrations/`）：
 2026_10_23_v6x_minimax_tool_history.py     # channels.sanitize_tool_history (MiniMax 2013 tool 配对清洗, minimax=1) + transcripts.message_skeleton
 2026_10_27_v6x_ch1_tool_history.py         # sanitize_tool_history 扩展 deepseek_official=1 (ch1 缺失结果/空 assistant 400 清洗)
 2026_12_09_v6x_retire_tier_code.py         # 退役 tier:code 代码专用组 (现役成员软删 + 未闭环的移出建议闭环 + 删组; 幂等)
+2026_12_31_v6x_sensenova_message_reasoning.py  # channels.sanitize_message_reasoning (sensenova 双 reasoning 字段 400 清洗, sensenova_official=1)
 ```
 
 > 生产环境（生产 VM）只跑幂等 migration，**不要**跑 `seed_model_groups.py` /

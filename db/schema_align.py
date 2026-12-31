@@ -148,6 +148,8 @@ _ALIGN_DDL = {
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:channels.requires_reasoning_echo', 'orm-align')"),
     "ALTER TABLE channels ADD COLUMN sanitize_tool_history INTEGER DEFAULT '0' NOT NULL": ("channels", "sanitize_tool_history",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:channels.sanitize_tool_history', 'orm-align')"),
+    "ALTER TABLE channels ADD COLUMN sanitize_message_reasoning INTEGER DEFAULT '0' NOT NULL": ("channels", "sanitize_message_reasoning",
+        "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:channels.sanitize_message_reasoning', 'orm-align')"),
     "ALTER TABLE request_transcripts ADD COLUMN message_skeleton TEXT": ("request_transcripts", "message_skeleton",
         "INSERT OR IGNORE INTO schema_migrations (migration, note) VALUES ('align:request_transcripts.message_skeleton', 'orm-align')"),
     "ALTER TABLE request_transcripts ADD COLUMN prompt_digest TEXT": ("request_transcripts", "prompt_digest",

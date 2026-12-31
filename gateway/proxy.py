@@ -460,6 +460,48 @@ def _sanitize_tool_history(body: bytes) -> bytes:
     return json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
 
 
+def _sanitize_message_reasoning(body: bytes) -> bytes:
+    """V6.x (2026-12-31): sensenova assistant 双 reasoning 字段 400 兜底
+
+    生产实录 (2026-12-31): sensenova-6.9-flash 收到 assistant 历史里同时带
+    reasoning 与 reasoning_content 时返 400 "inference request is invalid"。
+    双账号直探复现 (ops-machines/sensenova-probe-20261231/sensenova_400_probe.py):
+    - 只有 reasoning_content → 200
+    - 只有 reasoning → 200
+    - 两者并存 → 400 (与值是否相同无关)
+    Hermes agent (A2A peer, key_id=1) 的会话历史正是双字段形态 (ZCode 等
+    只发 content 的不受影响), 首轮无历史时 200, 第二轮起整轮 400。
+    渠道置 sanitize_message_reasoning=1 时: 并存的 assistant.reasoning
+    删除 (保留 reasoning_content, 上游实测 200)。无变更原样返回 (零拷贝)。
+
+    同族先例: sanitize_tool_history (MiniMax 2013 兜底) / requires_reasoning_echo。
+    """
+    try:
+        body_dict = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return body
+    msgs = body_dict.get("messages")
+    if not msgs or not isinstance(msgs, list):
+        return body
+    changed = 0
+    out = []
+    for m in msgs:
+        if (isinstance(m, dict) and m.get("role") == "assistant"
+                and "reasoning" in m and "reasoning_content" in m):
+            out.append({k: v for k, v in m.items() if k != "reasoning"})
+            changed += 1
+        else:
+            out.append(m)
+    if not changed:
+        return body
+    logger.info(
+        f"[V6.x message reasoning 去重] 删除 {changed} 条 assistant 的 reasoning 字段 "
+        f"(与 reasoning_content 并存, sensenova 400 兜底)"
+    )
+    body_dict["messages"] = out
+    return json.dumps(body_dict, ensure_ascii=False).encode("utf-8")
+
+
 def _message_skeleton(body: bytes, limit: int = 2000, resolved_model: str = "") -> str:
     """V6.x (2026-10-23): 请求消息骨架 (transcript 取证 + V6.23k 用量信号源)
 
@@ -1016,6 +1058,12 @@ async def forward_request(
     # (上游直探复现 + 清洗后形态实测 200), 同 reasoning echo 渠道标记模式.
     if channel.get("sanitize_tool_history"):
         body = _sanitize_tool_history(body)
+
+    # V6.x (2026-12-31): sanitize_message_reasoning 渠道 (sensenova) 转发前删除
+    # assistant 消息里与 reasoning_content 并存的 reasoning 字段 — 双字段 400
+    # (上游直探复现: 单独任一字段 200, 双字段 400), 同 tool 历史清洗渠道标记模式.
+    if channel.get("sanitize_message_reasoning"):
+        body = _sanitize_message_reasoning(body)
 
     # 构建上游请求头
     forward_headers = {
