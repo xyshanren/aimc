@@ -240,12 +240,8 @@ MODEL_REGISTRY = {
         "context_length": 1048576,
         "group_priorities": {"tier:strong": 125, "tier:vision": 125},
     },
-    "sensenova-u1.6-lite": {
-        "tier": "T2", "family": "sensenova", "modality": "multimodal",
-        "capabilities": ["general"],
-        "context_length": 131072,
-        "group_priorities": {},
-    },
+    # 2026-12-31: 移除 sensenova-u1.6-lite — 上游 /v1/models 仍列但调用 404 model not
+    # found (幽灵条目); 价行同步移除, 新初始化不再建死行 (生产已下线 ps 224)。
 }
 
 RAW_ALIASES = {
@@ -309,7 +305,7 @@ CHANNELS = [
                 "Flash-Lite 专属池 60,000/5h + 600,000/周。共享吞吐限流，高峰期可能 "
                 "429 — AIMC 会自动冷却重试，无需人工处理。"
                 "可用模型: sensenova-6.9-flash / sensenova-6.8-flash-lite / "
-                "u1.6-lite / deepseek-flash / glm-5.3 / kimi-k3。"
+                "deepseek-flash / glm-5.3（kimi-k3 上游仍可调用，但已不在官方文档）。"
             ),
             "register_url": "https://platform.sensenova.cn/console/keys",
             "key_console_url": "https://platform.sensenova.cn/console/keys",
@@ -320,15 +316,16 @@ CHANNELS = [
             # 顶替 glm-5.2; glm-5.2/deepseek-v4.1 已不在上游列表
             # 2026-12-18 官方换代: 6.9-flash 顶替 6.8-flash (官方 2026-12-28 下线,
             # 下线前旧名请求由上游兼容路由到 6.9-flash) — 新库只建 6.9 价行
+            # 2026-12-31 清理死行 (上游实测 404/400): u1.5-fast / u1.5-lite /
+            # u1.6-lite 均 404 model not found; deepseek-v4-flash 400 model
+            # unavailable (生产 ps 12 已 effective_to=2026-09-28)。
+            # kimi-k3: 已不在官方文档模型总览, 但上游 /v1/models 仍列且实测 200 —
+            # 价行保留 (生产 ps 125 保留), 旗舰成员已软删。
             ("sensenova-6.8-flash-lite", "normal", "全天", 0.0, 0.0),
             ("sensenova-6.9-flash", "normal", "全天", 0.0, 0.0),
             ("deepseek-flash", "normal", "全天", 0.0, 0.0),
-            ("deepseek-v4-flash", "normal", "全天", 0.0, 0.0),
             ("glm-5.3", "normal", "全天", 0.0, 0.0),
             ("kimi-k3", "normal", "全天", 0.0, 0.0),
-            ("sensenova-u1.5-fast", "normal", "全天", 0.0, 0.0),
-            ("sensenova-u1.5-lite", "normal", "全天", 0.0, 0.0),
-            ("sensenova-u1.6-lite", "normal", "全天", 0.0, 0.0),
         ],
     },
     {

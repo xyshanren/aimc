@@ -282,6 +282,13 @@ def test_catalog_prices_match_single_source():
     assert MODEL_REGISTRY["glm-4.6v-flash"].get("auto_group") is False
     n69 = MODEL_REGISTRY["sensenova-6.9-flash"]
     assert n69["tier"] == "T1" and set(n69["group_priorities"]) == {"tier:strong", "tier:vision"}
+    # 2026-12-31: 上游已 404/400 的死行清理 — u1.5-fast/u1.5-lite/u1.6-lite 价行 +
+    # u1.6-lite registry 行移除; deepseek-v4-flash 价行也下线 (400 model unavailable)
+    assert not (sensenova_ids & {
+        "sensenova-u1.5-fast", "sensenova-u1.5-lite", "sensenova-u1.6-lite",
+        "deepseek-v4-flash"})
+    assert "sensenova-u1.6-lite" not in MODEL_REGISTRY
+    assert "kimi-k3" in sensenova_ids, "kimi-k3 价行保留 (上游仍可服务)"
     assert len(CHANNELS) == 11  # 9 可见 + volcengine/hunyuan hidden
     for cfg in CHANNELS:
         assert cfg["env_var"] and cfg["base_url"] and cfg["prices"]
