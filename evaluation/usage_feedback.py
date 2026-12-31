@@ -33,7 +33,7 @@ from datetime import datetime, timedelta
 from statistics import median
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.engine import async_session_factory
@@ -41,6 +41,7 @@ from db.models import (
     ModelChangeSuggestion, ModelEvalRun, ModelGroup, ModelGroupMember, ModelRegistry,
     RequestTranscript, UsageLog,
 )
+from evaluation.constants import EVAL_GROUP_ID  # 评测流量标记 (collect_usage 排除)
 from evaluation.constants import TIER_ORDER  # 能力档序单一事实源 (P2 入组校验共用)
 
 logger = logging.getLogger(__name__)
@@ -116,13 +117,20 @@ class UsageStats:
 
 
 async def collect_usage(session: AsyncSession, window_days: int = WINDOW_DAYS) -> dict[str, UsageStats]:
-    """窗口内 usage_logs → 按 model 聚合 (SQL 只取行, Python 聚合, 行数可控)."""
+    """窗口内 usage_logs → 按 model 聚合 (SQL 只取行, Python 聚合, 行数可控).
+
+    V6.x (2026-12-31): 排除 group_id=EVAL_GROUP_ID 的 agent 评测流量 — 评测调用现在
+    也写 usage_logs (看板可见), 但评测流量不代表生产使用, 不能进"30d 零用量/成功率"
+    等建议信号。
+    """
     cutoff = datetime.now() - timedelta(days=window_days)
     rows = list((await session.execute(
         select(UsageLog.model, UsageLog.group_id, UsageLog.status_code,
                UsageLog.error_type, UsageLog.latency_ms,
                UsageLog.input_tokens, UsageLog.output_tokens)
         .where(UsageLog.created_at >= cutoff)
+        .where(or_(UsageLog.group_id.is_(None),
+                   UsageLog.group_id != EVAL_GROUP_ID))
     )).all())
     stats: dict[str, UsageStats] = {}
     for model, gid, status, err_type, lat, in_tok, out_tok in rows:

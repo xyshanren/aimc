@@ -8,8 +8,9 @@
   P2 沙箱跑确定性 tests → passed/N 为该任务通过率; 结果逐行落 agent_eval_runs。
 - 判定全确定性 (evaluate_solution), 不引入 llm_judge; 任务集见 agent_tasks.py。
 
-直调上游复用 evaluation.runner 的 _call_upstream/_validate_target (不写 usage_logs,
-与主评测同款 "锁单渠道直接测" 语义)。
+直调上游复用 evaluation.upstream 的 _call_upstream/_validate_target (不经网关回环);
+V6.x (2026-12-31): 每次上游调用补写一行 usage_logs (group_id=EVAL_GROUP_ID="eval:agent"),
+看板统计/请求日志可见评测流量; usage_feedback 排除该标记, 不污染生产用量信号。
 """
 
 from __future__ import annotations
@@ -17,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -26,7 +29,7 @@ from db.engine import async_session_factory
 from db.models import (AgentEvalRun, ModelChangeSuggestion, ModelGroupMember,
                        ModelRegistry)
 from evaluation.agent_tasks import AGENT_TASK_SUITE_VERSION, AGENT_TASKS, AgentTask
-from evaluation.constants import TIER_ORDER
+from evaluation.constants import EVAL_GROUP_ID, TIER_ORDER
 from evaluation.sandbox import evaluate_solution
 
 logger = logging.getLogger(__name__)
@@ -116,7 +119,8 @@ async def run_agent_eval(model: str, task_ids: Optional[list[str]] = None,
         first_fail = ""
         for _ in range(samples):
             content, err = await _call_model(base_url, ch.get("api_key") or "",
-                                             upstream, task)
+                                             upstream, task,
+                                             channel=ch, model=model)
             if err:
                 supply_fail += 1
                 first_fail = first_fail or f"调用失败: {err[:120]}"
@@ -151,7 +155,9 @@ def _is_transient(err: str) -> bool:
 
 
 async def _call_model(base_url: str, api_key: str, upstream: str,
-                      task: AgentTask):
+                      task: AgentTask,
+                      channel: Optional[dict] = None,
+                      model: str = ""):
     """单次调用: 返回 (content, err). 瞬时故障按 eval_retry_429 退避重试.
 
     V6.24: 重试次数与主评测对齐 (默认 2 重试), 瞬时判定含 429/连接失败/
@@ -160,6 +166,8 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
     V6.x (2026-12-18): 退避改为可配 eval_retry_backoff_seconds (默认 8/16/30s)
     — 共享免费池的 TPM 桶是分钟级, 旧 1s/2s 退避打完三次几乎必然全 429
     (sensenova-6.9-flash agent 评测全 supply_failed 实证).
+    V6.x (2026-12-31): 传 channel 时每次上游调用补写一行 usage_logs
+    (group_id=EVAL_GROUP_ID) — 评测流量进看板统计/请求日志, usage_feedback 排除。
     """
     from config import settings
     from evaluation import upstream as _up
@@ -175,9 +183,13 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
     backoff = list(getattr(settings, "eval_retry_backoff_seconds", None) or [])
     last_err = ""
     for attempt in range(retries + 1):
+        t0 = time.monotonic()
         data, err = await _up._call_upstream(
             base_url, api_key, upstream, messages, task.max_tokens,
             timeout=settings.request_timeout)
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if channel is not None:
+            await _log_eval_usage(channel, model or upstream, data, err, latency_ms)
         if err:
             last_err = err
             if not _is_transient(err):
@@ -191,6 +203,68 @@ async def _call_model(base_url: str, api_key: str, upstream: str,
             wait = backoff[min(attempt, len(backoff) - 1)] if backoff else float(2 ** attempt)
             await asyncio.sleep(wait)  # 配置退避 (无配置时旧 1s, 2s 行为兜底)
     return None, last_err
+
+
+_HTTP_STATUS_RE = re.compile(r"^HTTP (\d{3})")
+
+
+async def _log_eval_usage(channel: dict, model: str, data: Optional[dict],
+                          err: Optional[str], latency_ms: int) -> None:
+    """V6.x (2026-12-31): agent 评测调用补写一行 usage_logs.
+
+    评测直调上游 (不经网关回环) 原本完全不落 usage_logs → 看板统计/请求日志/成本
+    核算都看不到评测流量。补一行:
+    - group_id = EVAL_GROUP_ID ('eval:agent') — 看板按组聚合单列一行; usage_feedback 排除
+    - 成功: token 用量 + cost_estimate / list_cost_estimate (与网关同源估算)
+    - 失败: status_code 从 "HTTP xxx:" 解析 (网络/内部异常记 0) + error_classifier 分类
+    写日志失败不影响评测主流程 (只 warning)。
+    """
+    try:
+        from gateway.error_classifier import classify
+        from gateway.proxy import (_estimate_cost, _estimate_list_cost,
+                                   _write_usage_log)
+
+        input_tokens = output_tokens = 0
+        status_code = 200
+        error_msg = error_type = error_code = None
+        needs_human = None
+        if err:
+            m = _HTTP_STATUS_RE.match(err)
+            if m:
+                status_code = int(m.group(1))
+                info = classify(status_code, err)
+            elif err.startswith("连接失败"):
+                # 网络层故障 → NETWORK_TRANSIENT (与网关同口径)
+                status_code = 0
+                info = classify(0, None, ConnectionError(err))
+            else:
+                status_code = 0
+                info = classify(0, err)
+            error_msg = info.error_msg
+            error_type = info.category.value
+            error_code = info.error_code
+            needs_human = info.needs_human
+        else:
+            input_tokens = int((data or {}).get("prompt_tokens") or 0)
+            output_tokens = int((data or {}).get("completion_tokens") or 0)
+        await _write_usage_log(
+            channel_id=channel.get("id"),
+            account_id=channel.get("account_id"),
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            status_code=status_code,
+            latency_ms=latency_ms,
+            group_id=EVAL_GROUP_ID,
+            cost_estimate=_estimate_cost(channel, model, input_tokens, output_tokens),
+            list_cost_estimate=_estimate_list_cost(model, input_tokens, output_tokens),
+            error_msg=error_msg,
+            error_type=error_type,
+            error_code=error_code,
+            needs_human=needs_human,
+        )
+    except Exception as e:  # noqa: BLE001 — 日志失败绝不打断评测
+        logger.warning("[agent_eval] usage_logs 写入失败 (不影响评测): %s", e)
 
 
 async def _insert(run: AgentEvalRun) -> int:

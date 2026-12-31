@@ -510,6 +510,87 @@ def test_agent_suggest_rules():
     assert hits2[0]["based_on"]["source"] == "agent_eval"
 
 
+# ============================================================ usage_logs 补写 (V6.x 2026-12-31)
+
+def test_call_model_logs_usage(monkeypatch):
+    """传 channel 时每次上游调用写一行 usage_logs (group_id=eval:agent)."""
+    from evaluation import upstream as up_mod
+    from evaluation import agent_runner
+    from evaluation.agent_tasks import AGENT_TASKS
+    import gateway.proxy as proxy_mod
+
+    logged = []
+
+    async def _fake_write(**kw):
+        logged.append(kw)
+
+    async def _fake_upstream(base_url, api_key, upstream, messages, max_tokens, timeout):
+        return {"content": "ok", "prompt_tokens": 123, "completion_tokens": 45}, None
+
+    monkeypatch.setattr(up_mod, "_call_upstream", _fake_upstream)
+    monkeypatch.setattr(proxy_mod, "_write_usage_log", _fake_write)
+    monkeypatch.setattr(proxy_mod, "_estimate_cost", lambda *a, **k: 0.0)
+    monkeypatch.setattr(proxy_mod, "_estimate_list_cost", lambda *a, **k: 1.23)
+
+    channel = {"id": 5, "account_id": 7, "name": "sensenova_official"}
+    content, err = asyncio.run(
+        agent_runner._call_model("https://x/v1", "k", "up", AGENT_TASKS[0],
+                                 channel=channel, model="m-test"))
+    assert err is None and content == "ok"
+    assert len(logged) == 1
+    row = logged[0]
+    assert row["group_id"] == "eval:agent"
+    assert row["channel_id"] == 5 and row["account_id"] == 7
+    assert row["model"] == "m-test"
+    assert row["input_tokens"] == 123 and row["output_tokens"] == 45
+    assert row["status_code"] == 200
+    assert row["error_type"] is None and row["needs_human"] is None
+    assert row["cost_estimate"] == 0.0 and row["list_cost_estimate"] == 1.23
+
+
+def test_log_eval_usage_error_row(monkeypatch):
+    """失败也落一行: status_code 从 'HTTP 429:' 解析 + classify 分类."""
+    import gateway.proxy as proxy_mod
+    from evaluation import agent_runner
+
+    logged = []
+
+    async def _fake_write(**kw):
+        logged.append(kw)
+
+    monkeypatch.setattr(proxy_mod, "_write_usage_log", _fake_write)
+    monkeypatch.setattr(proxy_mod, "_estimate_cost", lambda *a, **k: None)
+    monkeypatch.setattr(proxy_mod, "_estimate_list_cost", lambda *a, **k: None)
+
+    channel = {"id": 5, "account_id": 7}
+    asyncio.run(agent_runner._log_eval_usage(
+        channel, "m-test", None,
+        'HTTP 429: {"error":{"message":"resource pool tpm exhausted"}}', 120))
+    assert len(logged) == 1
+    row = logged[0]
+    assert row["status_code"] == 429
+    assert row["error_type"] == "rate_limited"
+    assert row["input_tokens"] == 0 and row["output_tokens"] == 0
+    assert row["group_id"] == "eval:agent"
+
+
+def test_log_eval_usage_never_raises(monkeypatch):
+    """写日志失败不得打断评测 (只 warning)."""
+    import gateway.proxy as proxy_mod
+    from evaluation import agent_runner
+
+    async def _boom(**kw):
+        raise RuntimeError("db is down")
+
+    monkeypatch.setattr(proxy_mod, "_write_usage_log", _boom)
+    monkeypatch.setattr(proxy_mod, "_estimate_cost", lambda *a, **k: None)
+    monkeypatch.setattr(proxy_mod, "_estimate_list_cost", lambda *a, **k: None)
+
+    # 不抛异常即通过
+    asyncio.run(agent_runner._log_eval_usage(
+        {"id": 5, "account_id": 7}, "m", {"content": "x"}, None, 10))
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))

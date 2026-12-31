@@ -96,6 +96,20 @@ def test_collect_usage_aggregates(db_session):
     assert s.avg_latency_ms() is not None
 
 
+def test_collect_usage_excludes_eval_traffic(db_session):
+    """V6.x (2026-12-31): group_id=eval:agent 的 agent 评测流量不进用量画像."""
+    from evaluation.usage_feedback import collect_usage
+
+    async def _run():
+        await _seed_usage(db_session, "m-prod", n_ok=5, n_fail=0)
+        await _seed_usage(db_session, "m-prod", n_ok=3, n_fail=2, group_id="eval:agent")
+        return await collect_usage(db_session, window_days=14)
+
+    stats = asyncio.run(_run())
+    assert stats["m-prod"].total == 5, "评测流量不应计入生产用量"
+    assert "eval:agent" not in stats["m-prod"].group_count
+
+
 # ============================================================ transcript 行为信号 (V6.23k)
 
 async def _seed_transcripts(db_session, model_col, skeleton, status, ts=None):
