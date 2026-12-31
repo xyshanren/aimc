@@ -2224,6 +2224,73 @@ async def get_suggestions(
     return result
 
 
+# === 建议中心多源统合 (V6.x 2026-12-31) ===
+# 三类建议表 (model / group / price) 归一为一个列表 + 统一 approve/reject 入口;
+# 各源原端点保留 (向后兼容), 看板建议中心改读 /api/suggestions/unified。
+
+@router.get("/api/suggestions/unified")
+async def get_unified_suggestions(
+    status: str = Query("pending", description="pending / approved / rejected / applied"),
+    source: str = Query("all", description="all / model / group / price"),
+    limit: int = Query(200, ge=1, le=500),
+    session: AsyncSession = Depends(get_session),
+):
+    """统一建议列表: model_change_suggestions + group_change_suggestions + price_change_suggestions"""
+    from dashboard.suggestions_unified import list_unified
+    try:
+        items = await list_unified(session, status=status, source=source, limit=limit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"count": len(items), "items": items}
+
+
+@router.post("/api/suggestions/unified/{source}/{suggestion_id}/approve")
+async def approve_unified_suggestion(
+    source: str,
+    suggestion_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """统一批准: model/group → approved (待「一键应用」); price → 立即写价行 + 刷路由缓存"""
+    from dashboard.suggestions_unified import approve_unified, SOURCE_PRICE
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    reviewed_by = body.get("reviewed_by", "dashboard")
+    try:
+        res = await approve_unified(session, source, suggestion_id, reviewed_by)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if source == SOURCE_PRICE and res.get("applied"):
+        try:
+            from gateway.router import route_engine
+            await route_engine.invalidate_price(res["channel_id"])
+            res["cache_refreshed"] = True
+        except Exception as e:
+            logger.warning("价行建议批准后刷路由缓存失败: id=%s err=%s", suggestion_id, e)
+    return res
+
+
+@router.post("/api/suggestions/unified/{source}/{suggestion_id}/reject")
+async def reject_unified_suggestion(
+    source: str,
+    suggestion_id: int,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """统一拒绝 (只标记, 不动任何表数据)"""
+    from dashboard.suggestions_unified import reject_unified
+    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    reviewed_by = body.get("reviewed_by", "dashboard")
+    note = body.get("note")
+    try:
+        return await reject_unified(session, source, suggestion_id, reviewed_by, note)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.post("/api/suggestions/{suggestion_type}/{suggestion_id}/approve")
 async def approve_suggestion(
     suggestion_type: str,  # "model" / "group"

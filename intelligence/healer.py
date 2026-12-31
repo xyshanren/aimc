@@ -241,6 +241,26 @@ async def handle_parse_result(content: str, source) -> bool:
        │
        └─→ 全部结束
     """
+    # === 0. 情报预筛 (V6.x 2026-12-31, 默认关; 见 intelligence/prescreen.py) ===
+    # 决策模型 has_intel 概率 < 阈值 → 跳过解析 (宁漏勿错); 返回 True = 视为已处理,
+    # 由 scheduler 提交页面 hash (否则下轮同页重新判定"有变化"会反复预筛)。
+    try:
+        from intelligence.prescreen import prescreen
+        _skip, _p_info = await prescreen(
+            content, source.provider, source.url, source.source_type
+        )
+        if _skip:
+            logger.info(
+                "情报预筛跳过: provider=%s type=%s has_intel=%.3f (< %.2f) url=%s",
+                source.provider, source.source_type,
+                _p_info.get("prob", -1.0), _p_info.get("threshold", -1.0),
+                source.url,
+            )
+            return True
+    except Exception as e:
+        # 预筛自身异常 → fail-open (照常解析)
+        logger.warning(f"情报预筛异常 (fail-open, 照常解析): {e}")
+
     # === 1. AI 解析 ===
     ai_result: ParseResult | None = None
     try:

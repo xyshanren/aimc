@@ -133,7 +133,9 @@ async def onboarding_test_key(payload: dict):
     if not api_key or not isinstance(api_key, str):
         raise HTTPException(status_code=400, detail="api_key required")
 
-    base_url = cfg["base_url"]
+    # 2026-12-31: 目录项可带 test_base_url — 试 key 固定走 GET {test_base_url}/models
+    # (如 sensenova_decision 的决策 base_url /models 上游 404, 复用 sensenova /v1/models)
+    base_url = cfg.get("test_base_url") or cfg["base_url"]
     parsed = urllib.parse.urlparse(base_url)
     if parsed.scheme != "https":
         raise HTTPException(status_code=400, detail="渠道 base_url 必须 https")
@@ -187,9 +189,11 @@ async def onboarding_add_channel(key: str, payload: dict):
             select(Channel).where(Channel.name == cfg["name"])
         )).scalars().first()
         if channel is None:
-            channel = await crud.create_channel(
-                session, name=cfg["name"], provider=cfg["provider"],
-                base_url=cfg["base_url"], priority=cfg["priority"])
+            ch_kwargs = dict(name=cfg["name"], provider=cfg["provider"],
+                             base_url=cfg["base_url"], priority=cfg["priority"])
+            if cfg.get("billing_mode"):
+                ch_kwargs["billing_mode"] = cfg["billing_mode"]
+            channel = await crud.create_channel(session, **ch_kwargs)
             logger.info(f"[onboarding] 创建渠道 {channel.name} (id={channel.id})")
 
         dup = (await session.execute(

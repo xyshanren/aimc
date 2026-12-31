@@ -1240,15 +1240,24 @@ function renderCrossSource(container) {
 // 看起来像批准了其实没发出去) → 显式 alert; ② 动作后同步刷顶栏 badge (原先等 30s 轮询);
 // ③ alert 说明两步流程: 批准只改状态, 「一键应用已批准」才真正改库
 async function approveSuggestion(type, id) {
-    if (!confirm(`批准此建议? (类型=${type}, id=${id})\n批准后下次 "一键应用" 会真正改 db`)) return;
+    const isPrice = (type === 'price');
+    const tip = isPrice
+        ? '批准此价行建议? 批准后立即写价行并刷新路由缓存'
+        : `批准此建议? (来源=${type}, id=${id})\n批准后下次 "一键应用" 会真正改 db`;
+    if (!confirm(tip)) return;
     try {
-        const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/approve`, {
+        const resp = await authFetch(`/dashboard/api/suggestions/unified/${type}/${id}/approve`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({reviewed_by: 'dashboard_user'}),
         });
         if (resp.ok) {
-            alert('已批准 (待应用) — 点「一键应用已批准」后才会真正改库');
+            const d = await resp.json().catch(() => ({}));
+            if (isPrice) {
+                alert('已批准并生效 (价行已写)' + (d.cache_refreshed === false ? ' — 路由缓存刷新失败, 请手动刷新' : ''));
+            } else {
+                alert('已批准 (待应用) — 点「一键应用已批准」后才会真正改库');
+            }
             loadSuggestionsList();
             refreshBadges();
         } else {
@@ -1260,9 +1269,9 @@ async function approveSuggestion(type, id) {
 }
 
 async function rejectSuggestion(type, id) {
-    if (!confirm(`拒绝此建议? (类型=${type}, id=${id})`)) return;
+    if (!confirm(`拒绝此建议? (来源=${type}, id=${id})`)) return;
     try {
-        const resp = await authFetch(`/dashboard/api/suggestions/${type}/${id}/reject`, {
+        const resp = await authFetch(`/dashboard/api/suggestions/unified/${type}/${id}/reject`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({reviewed_by: 'dashboard_user'}),
@@ -1925,26 +1934,26 @@ async function loadCacheStatsList() {
 // (d) 新 loadSuggestionsList 渲染 suggestions-list (替代 htmx + 死 ID)
 // 2026-12-09: 每行补"变更 + 原因" (原先只显示 suggested_value — remove_from_group
 // 的组名在 current_value 里, 卡片上完全看不出要移出哪个组); 并提示已批准待应用条数
+// 2026-12-31: 多源统合 — 读 /dashboard/api/suggestions/unified (model/group/price 三源合一)
 async function loadSuggestionsList() {
     try {
         const [pendResp, apprResp] = await Promise.all([
-            authFetch("/dashboard/api/suggestions?status=pending"),
-            authFetch("/dashboard/api/suggestions?status=approved"),
+            authFetch("/dashboard/api/suggestions/unified?status=pending"),
+            authFetch("/dashboard/api/suggestions/unified?status=approved"),
         ]);
         if (!pendResp.ok) return;
         const data = await pendResp.json();
         const list = document.getElementById("suggestions-list");
         const countEl = document.getElementById("sg-count");
-        const model = data.model || [];
-        const group = data.group || [];
-        const total = model.length + group.length;
+        const items = data.items || [];
+        const total = items.length;
         if (countEl) countEl.textContent = total;
         if (!list) return;
         let approved = 0;
         if (apprResp.ok) {
             // 已批准的不在 pending 列表里 (不可见) — 给一行提示, 否则看不出"一键应用"有没有对象
             const ad = await apprResp.json();
-            approved = (ad.model || []).length + (ad.group || []).length;
+            approved = (ad.items || []).length;
         }
         let html = '';
         if (approved > 0) {
@@ -1956,28 +1965,20 @@ async function loadSuggestionsList() {
             list.innerHTML = html;
             return;
         }
-        for (const s of model) {
+        const srcLabel = { model: '模型', group: '分组', price: '价行' };
+        for (const s of items) {
+            const conf = (s.confidence == null ? 0 : s.confidence);
+            const tag = (srcLabel[s.source] || s.source) + (s.origin ? ' · ' + s.origin : '');
             html += '<div style="padding:8px 0;border-bottom:1px solid var(--border-muted);">';
-            html += '<div class="flex gap-sm"><span class="text-mono" style="font-size:12px;">' + esc(s.model_id || '—') + '</span>';
+            html += '<div class="flex gap-sm"><span class="text-muted" style="font-size:10px;border:1px solid var(--border-muted);border-radius:3px;padding:0 4px;">' + esc(tag) + '</span>';
+            html += '<span class="text-mono" style="font-size:12px;">' + esc(s.title || '—') + '</span>';
             html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
-            html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc(_suggestionChangeText(s)) + '</div>';
+            html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc((s.source === 'model') ? _suggestionChangeText(s) : (s.detail || '—')) + '</div>';
             if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
-            html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (s.confidence >= 0.7 ? 'confidence-fill-high' : (s.confidence >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (s.confidence * 100) + '%;"></div></div>';
+            html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (conf >= 0.7 ? 'confidence-fill-high' : (conf >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (conf * 100) + '%;"></div></div>';
             html += '<div class="flex gap-sm mt-sm">';
-            html += '<button class="btn btn-success btn-sm" onclick="approveSuggestion(\'model\', ' + s.id + ')">批准</button>';
-            html += '<button class="btn btn-danger btn-sm" onclick="rejectSuggestion(\'model\', ' + s.id + ')">拒绝</button>';
-            html += '</div>';
-            html += '</div>';
-        }
-        for (const s of group) {
-            html += '<div style="padding:8px 0;border-bottom:1px solid var(--border-muted);">';
-            html += '<div class="flex gap-sm"><span class="text-mono" style="font-size:12px;">' + esc(s.group_id || '—') + '</span>';
-            html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
-            if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
-            html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (s.confidence >= 0.7 ? 'confidence-fill-high' : (s.confidence >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (s.confidence * 100) + '%;"></div></div>';
-            html += '<div class="flex gap-sm mt-sm">';
-            html += '<button class="btn btn-success btn-sm" onclick="approveSuggestion(\'group\', ' + s.id + ')">批准</button>';
-            html += '<button class="btn btn-danger btn-sm" onclick="rejectSuggestion(\'group\', ' + s.id + ')">拒绝</button>';
+            html += '<button class="btn btn-success btn-sm" onclick="approveSuggestion(\'' + esc(s.source) + '\', ' + s.id + ')">批准</button>';
+            html += '<button class="btn btn-danger btn-sm" onclick="rejectSuggestion(\'' + esc(s.source) + '\', ' + s.id + ')">拒绝</button>';
             html += '</div>';
             html += '</div>';
         }
@@ -3862,14 +3863,14 @@ async function refreshBadges() {
             // V6.3.1: badge 只数持久项 — 瞬时冷却 15~60s 自愈, 30s 轮询撞上
             // 冷却窗口就会出现 "badge 有数、进运维页已空" 的竞态假警报
             authFetch('/dashboard/api/pending-summary?exclude_transient=true'),
-            authFetch('/dashboard/api/suggestions?status=pending'),
+            authFetch('/dashboard/api/suggestions/unified?status=pending'),
         ]);
         let pend = 0;
         if (pendResp.ok) pend = (await pendResp.json()).total || 0;
         let sugg = 0;
         if (suggResp.ok) {
             const d = await suggResp.json();
-            sugg = (d.model || []).length + (d.group || []).length;
+            sugg = (d.items || []).length;
         }
         const bp = document.getElementById('badge-pending');
         if (bp) { bp.hidden = pend === 0; const b = bp.querySelector('b'); if (b) b.textContent = pend; }

@@ -204,6 +204,26 @@ curl -X POST http://localhost:18080/dashboard/api/suggestions/apply-all \
   -d '{"min_confidence":0.5,"reviewed_by":"dashboard_user"}'
 ```
 
+### GET /dashboard/api/suggestions/unified（V6.x，2026-12-31）
+
+建议中心多源统合：`model_change_suggestions`（model）+ `group_change_suggestions`（group）+
+`price_change_suggestions`（price）三源归一为一个列表，每条带 `source` / `title` / `detail` /
+`origin`（weekly / intel_auto / model_absence / usage_feedback / crawler…）/ `confidence` /
+`apply_mode`（`approve_then_apply` 或 `approve_applies_now`）。
+
+```bash
+curl 'http://localhost:18080/dashboard/api/suggestions/unified?status=pending&source=all' \
+  -H "Authorization: Bearer $AIMC_DASHBOARD_TOKEN"
+# {"count": N, "items": [{"source": "model|group|price", "id": 1, "title": "...", "detail": "...", ...}]}
+```
+
+- `POST /dashboard/api/suggestions/unified/{source}/{id}/approve` — model/group → `approved`（待「一键应用」）；
+  **price → 立即写价行 + 刷该渠道路由缓存**（`apply_mode=approve_applies_now`）
+- `POST /dashboard/api/suggestions/unified/{source}/{id}/reject` — 只标记，不动数据
+
+看板「运维 → 建议中心」卡与顶栏 badge 已改读 unified 端点；原 `/api/suggestions` 与
+`/api/price-suggestions` 端点保留（向后兼容）。
+
 ### GET /api/settings/router-score-weights
 
 读取当前 5 维权重：

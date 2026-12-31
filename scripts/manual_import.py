@@ -218,13 +218,15 @@ async def import_one_channel(session, cfg: dict) -> bool:
     ciphertext = encrypt(api_key, settings.aimc_master_key)
 
     if channel is None:
-        channel = await crud.create_channel(
-            session,
+        ch_kwargs = dict(
             name=cfg["name"],
             provider=cfg["provider"],
             base_url=cfg["base_url"],
             priority=cfg["priority"],
         )
+        if cfg.get("billing_mode"):
+            ch_kwargs["billing_mode"] = cfg["billing_mode"]
+        channel = await crud.create_channel(session, **ch_kwargs)
         print(f"[+] 创建渠道: {channel.name} (id={channel.id})")
     else:
         print(f"[recover] 复用已有 channel: {channel.name} (id={channel.id})")

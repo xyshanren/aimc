@@ -133,12 +133,13 @@ def test_status_fresh_db_setup_not_done():
             assert data["setup_done"] is False
             keys = [ch["key"] for ch in data["catalog"]]
             assert "sensenova" in keys and "modelscope" in keys and "siliconflow" in keys
+            assert "sensenova_decision" in keys  # 2026-12-31 决策端点卡片
             assert "volcengine" not in keys and "hunyuan" not in keys  # hidden
             assert set(data["categories"].keys()) >= {"free", "paid", "subscription"}
             assert data["pr_guide"]["file"] == "channels_catalog.py"
             # 免费渠道卡片带注册链接与文案
             free = [ch for ch in data["catalog"] if ch["category"] == "free"]
-            assert len(free) == 3
+            assert len(free) == 4  # sensenova / sensenova_decision / modelscope / siliconflow
             for ch in free:
                 assert ch["register_url"].startswith("https://")
                 assert ch["description"]
@@ -261,6 +262,40 @@ def test_test_key_endpoint_validation():
     asyncio.run(run())
 
 
+def test_test_key_uses_test_base_url(monkeypatch):
+    """2026-12-31: 目录项带 test_base_url 时试 key 走它 (决策 base_url /models 上游 404)"""
+    import socket
+    import dashboard.onboarding as ob
+
+    seen = {}
+
+    class _Resp:
+        status_code = 200
+        text = "{}"
+
+    class _Client:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, headers=None):
+            seen["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr(ob.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(ob.socket, "getaddrinfo", lambda *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.2.3.4", 443))])
+    res = asyncio.run(ob.onboarding_test_key(
+        {"key": "sensenova_decision", "api_key": _key("x")}))
+    assert res["ok"] is True
+    assert seen["url"] == "https://token.sensenova.cn/v1/models"
+
+
 def test_catalog_prices_match_single_source():
     """目录价格数据与 channels_catalog 单一事实源一致 (抽查)"""
     from channels_catalog import CHANNELS, get_by_key
@@ -289,7 +324,15 @@ def test_catalog_prices_match_single_source():
         "deepseek-v4-flash"})
     assert "sensenova-u1.6-lite" not in MODEL_REGISTRY
     assert "kimi-k3" in sensenova_ids, "kimi-k3 价行保留 (上游仍可服务)"
-    assert len(CHANNELS) == 11  # 9 可见 + volcengine/hunyuan hidden
+    # 2026-12-31: SenseNova Decision 决策端点渠道 (独立 base_url + 同 key)
+    sd = get_by_key("sensenova_decision")
+    assert sd["name"] == "sensenova_decision"
+    assert sd["base_url"] == "https://token.sensenova.cn/sensenova-decision/v1"
+    assert sd["test_base_url"] == "https://token.sensenova.cn/v1"
+    assert sd["prices"] == [("sensenova-decision", "normal", "全天", 0.0, 0.0)]
+    assert sd["billing_mode"] == "subscription"
+    assert MODEL_REGISTRY["sensenova-decision"]["auto_group"] is False
+    assert len(CHANNELS) == 12  # 10 可见 + volcengine/hunyuan hidden
     for cfg in CHANNELS:
         assert cfg["env_var"] and cfg["base_url"] and cfg["prices"]
 

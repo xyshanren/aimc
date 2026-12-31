@@ -222,3 +222,6 @@ curl http://localhost:18080/v1/systemone \
 - 上游 `/v1/models` 列表里也列着 `sensenova-decision`（但 `/v1/chat/completions` 对它 404），
   靠 `NON_CHAT_KW` + `model_sync` 非聊天守卫防止被自动同步成 chat 候选。
 - 云端**不支持视频输入 / 视频时序定位**（`temporal_grounding` 仅开源版）。
+- **全新安装**：初始化配置页有「商汤日日新 · Decision 决策端点」卡片（`channels_catalog.py`，渠道 `sensenova_decision`，
+  复用同一枚 TokenPlan key；试 key 走 sensenova `/v1/models`，因决策 base_url 的 `/models` 上游 404）；
+  存量部署用迁移脚本建行。

@@ -242,6 +242,13 @@ MODEL_REGISTRY = {
     },
     # 2026-12-31: 移除 sensenova-u1.6-lite — 上游 /v1/models 仍列但调用 404 model not
     # found (幽灵条目); 价行同步移除, 新初始化不再建死行 (生产已下线 ps 224)。
+    # 2026-12-31: sensenova-decision (决策模型, POST /v1/systemone 专用协议, 非 chat) —
+    # 只建 registry 行, auto_group=False 不进任何组 (is_chat_model 也已排除 decision)
+    "sensenova-decision": {
+        "tier": "T2", "family": "sensenova", "modality": "multimodal",
+        "capabilities": ["decision", "vision"],
+        "auto_group": False,
+    },
 }
 
 RAW_ALIASES = {
@@ -326,6 +333,38 @@ CHANNELS = [
             ("deepseek-flash", "normal", "全天", 0.0, 0.0),
             ("glm-5.3", "normal", "全天", 0.0, 0.0),
             ("kimi-k3", "normal", "全天", 0.0, 0.0),
+        ],
+    },
+    {
+        # 2026-12-31: SenseNova Decision 决策端点 (POST /v1/systemone) — 独立渠道行
+        # (api_base 不同: /sensenova-decision/v1), 复用同一枚 TokenPlan key。
+        # test_base_url: 初始化页「试 key」走 GET /models, 而决策 base_url 的 /models
+        # 上游 404 (直探实证) → 用 sensenova 的 /v1/models 校验同一枚 key。
+        "key": "sensenova_decision",
+        "name": "sensenova_decision",
+        "provider": "sensenova",
+        "base_url": "https://token.sensenova.cn/sensenova-decision/v1",
+        "test_base_url": "https://token.sensenova.cn/v1",
+        "priority": 5,
+        "billing_mode": "subscription",
+        "env_var": "SENSENOVA_API_KEY",
+        "qpm": 30,
+        "onboarding": {
+            "category": "free",
+            "display": "商汤日日新 · Decision 决策端点",
+            "tagline": "复用 SenseNova TokenPlan key 的决策模型（/v1/systemone）",
+            "description": (
+                "SenseNova Decision 是商汤日日新的轻量级多模态决策模型，只走独立决策协议 "
+                "POST /v1/systemone（choice / score / noul / box 四种题型），不参与 chat 路由。"
+                "复用上面 sensenova_official 卡片同一枚 TokenPlan key（同一积分池）；"
+                "建好后即可调用网关 /v1/systemone（无需重启，路由缓存约 60s 自动刷新）。"
+            ),
+            "register_url": "https://platform.sensenova.cn/console/keys",
+            "key_console_url": "https://platform.sensenova.cn/console/keys",
+            "invite": None,
+        },
+        "prices": [
+            ("sensenova-decision", "normal", "全天", 0.0, 0.0),
         ],
     },
     {
