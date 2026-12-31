@@ -94,6 +94,15 @@ curl http://localhost:18080/v1/models -H "Authorization: Bearer $KEY"
 >（如 GLM-5.2/5.3/5.3-Flash、DeepSeek-V4-Pro/V4.1-Flash、Kimi-K3、Step-5-Preview 均为 1048576）；
 > 256K=262144、128K 档位按同一 2 的幂口径（如 131072）或官方确切值填写，不使用营销整数近似值。
 
+### POST /v1/systemone（V6.x，2026-12-31）
+
+SenseNova Decision（`sensenova-decision`）决策端点，别名 `POST /v1/decisions`。**非 OpenAI 格式**
+（`state` + `questions` + 可选 `assets`），四种题型 `choice` / `score` / `noul` / `box`。
+完整契约（请求/响应字段、图片上传两种方式、限制、错误语义）见
+[sensenova-decision-api.md](../sensenova-decision-api.md)。
+
+> 该模型不能用 `/v1/chat/completions` 调（网关前置 400 `use_systemone_endpoint`）。
+
 ### GET /health
 
 健康检查（无需鉴权）：

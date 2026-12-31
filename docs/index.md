@@ -106,6 +106,7 @@
 | 接入 API Key / 配置环境 | [user/configure.md](user/configure.md) |
 | 给团队成员发多用户 Key（个人 vs 团队规划） | [user/multi-user-guide.md](user/multi-user-guide.md) · [user/configure.md §4](user/configure.md) |
 | 用 OpenAI SDK / curl 调用 | [user/usage.md](user/usage.md) |
+| 调 SenseNova Decision 决策端点（`/v1/systemone`） | [sensenova-decision-api.md](sensenova-decision-api.md) |
 | 用 Dashboard 调参 / 看数据 | [user/dashboard.md](user/dashboard.md) |
 | 看周报 / shadow log / 报警 | [user/operations.md](user/operations.md) |
 | 出错 / 报错 / 排查 | [user/troubleshooting.md](user/troubleshooting.md) |

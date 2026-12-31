@@ -173,6 +173,10 @@ def create_app() -> FastAPI:
     from gateway.embeddings import router as embeddings_router
     app.include_router(embeddings_router)
 
+    # V6.x (2026-12-31): SenseNova Decision 直通端点 (/v1/systemone, /v1/decisions)
+    from gateway.systemone import router as systemone_router
+    app.include_router(systemone_router)
+
     # 注册 Dashboard 路由
     from dashboard.routes import router as dashboard_router
     app.include_router(dashboard_router)

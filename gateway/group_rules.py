@@ -36,10 +36,12 @@ logger = logging.getLogger(__name__)
 
 # 非聊天模型关键词 (向量/重排/语音/生图/视频/OCR 等) —— 聊天组不收
 # 与 dashboard/onboarding.py 的待补价盘点同源 (原先两处各写一份)
+# V6.x (2026-12-31): + "decision" — sensenova-decision 走 /v1/systemone 决策协议,
+# 不是 chat 模型 (不能进 tier:* 组 / 不能被 intel 同步成 chat 候选)
 NON_CHAT_KW: tuple[str, ...] = (
     "embed", "rerank", "asr", "speech", "voice", "tts", "ocr", "image",
     "video", "i2v", "t2v", "caption", "kolors", "lora", "diffusion",
-    "gsr", "flux", "/wan",
+    "gsr", "flux", "/wan", "decision",
 )
 
 # 组 → 可入组 tier 档位 (策展层; None = 不限)。

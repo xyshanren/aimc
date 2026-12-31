@@ -219,10 +219,12 @@ def _quota_cooldown_seconds(msg: str) -> int:
 
 def _extract_code_and_msg(response_body: Optional[str]) -> tuple[Optional[str], str, Optional[str]]:
     """从 response body 提取 (error.code, error.message, error.type)
-    支持两种格式:
+    支持四种格式:
     1. OpenAI 风格: {"error": {"code": "...", "message": "...", "type": "..."}}
     2. 国内厂商: {"code": "...", "message": "..."}
-    3. 纯文本 (兜底)
+    3. FastAPI/Starlette 校验风格: {"detail": {"error_type": "...", "message": "..."}}
+       或 {"detail": [{"loc": [...], "msg": "...", ...}]} (sensenova-decision 实证)
+    4. 纯文本 (兜底)
     """
     if not response_body:
         return None, "", None
@@ -240,6 +242,27 @@ def _extract_code_and_msg(response_body: Optional[str]) -> tuple[Optional[str], 
                 return (str(code) if code else None), _truncate(str(msg) if msg else ""), (
                     str(err_type) if err_type else None
                 )
+            # V6.x (2026-12-31): FastAPI 风格 detail 包 (sensenova-decision /systemone)
+            detail = parsed.get("detail")
+            if isinstance(detail, dict):
+                code = detail.get("error_type") or detail.get("code")
+                msg = detail.get("message") or detail.get("msg") or ""
+                if code or msg:
+                    return (str(code) if code else None), _truncate(str(msg) if msg else ""), (
+                        str(code) if code else None
+                    )
+            elif isinstance(detail, list) and detail:
+                msgs = []
+                for item in detail:
+                    if isinstance(item, dict):
+                        loc = item.get("loc")
+                        loc_str = ".".join(str(x) for x in loc) if isinstance(loc, list) else ""
+                        m = item.get("msg") or item.get("message") or ""
+                        msgs.append(f"{loc_str}: {m}" if loc_str else str(m))
+                    elif item is not None:
+                        msgs.append(str(item))
+                if msgs:
+                    return None, _truncate("; ".join(msgs)), None
             # 国内厂商顶层 code/message
             code = parsed.get("code")
             msg = parsed.get("message") or ""

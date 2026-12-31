@@ -950,7 +950,7 @@ function renderPriceSuggestions(container) {
 const NON_CHAT_KW_JS = [
     'embed', 'rerank', 'asr', 'speech', 'voice', 'tts', 'ocr', 'image',
     'video', 'i2v', 't2v', 'caption', 'kolors', 'lora', 'diffusion',
-    'gsr', 'flux', '/wan',
+    'gsr', 'flux', '/wan', 'decision',
 ];
 function isChatModelId(modelId) {
     const low = (modelId || '').toLowerCase();

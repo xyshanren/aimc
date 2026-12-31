@@ -256,6 +256,19 @@ async def process_model_item(
     """
     model_id = item.model_id
 
+    # V6.x (2026-12-31): 非聊天模型 (decision / embedding / rerank / 生图等) 不参与
+    # chat 组同步 —— 不入组、不建 registry 行、不落待确认队列。
+    # 背景: sensenova-decision 在上游 /v1/models 列表里, 但只走 /v1/systemone
+    # 决策协议 (sensenova-decision-plan.md §2.3), 不能被自动同步成 chat 候选。
+    from gateway.group_rules import is_chat_model
+    if not is_chat_model(model_id):
+        logger.info("intel 同步跳过非聊天模型: model=%s", model_id)
+        return SyncResult(
+            model_id=model_id, action="noop",
+            confidence=item.confidence,
+            reason="非聊天模型 (is_chat_model=False), 不参与 chat 组同步",
+        )
+
     # 1) 出组判定 (Phase 3.3 关键安全阀: 极高置信度)
     # P0-4 fix: must_auto_leave 一旦成立 (item.status=deprecated 且 conf>=0.9),
     # 无条件 return SyncResult, 不准 fallthrough 到下面的入组逻辑.

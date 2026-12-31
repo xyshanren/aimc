@@ -219,6 +219,22 @@ async def chat_completions(request: Request):
             content={"error": {"message": "model field is required", "type": "invalid_request_error"}},
         )
 
+    # V6.x (2026-12-31): sensenova-decision 是决策协议模型 (POST /v1/systemone),
+    # 不是 chat 模型。放它进 chat 路由会打到决策渠道的 /chat/completions → 404 →
+    # 误冷却该渠道账号; 前置 400 指路 (见 sensenova-decision-plan.md §2.2)
+    if model == "sensenova-decision":
+        return JSONResponse(
+            status_code=400,
+            content={"error": {
+                "message": (
+                    "sensenova-decision 不支持 /v1/chat/completions, "
+                    "请调用 POST /v1/systemone"
+                ),
+                "type": "invalid_request_error",
+                "code": "use_systemone_endpoint",
+            }},
+        )
+
     # V6.11: key 级组白名单门禁 (api_keys.allowed_groups; NULL/空=不限)
     # - admin key 与 legacy 单 key 不受限 (allowed_groups 均为 None)
     # - 30s key 缓存语义与 revoke 一致, 白名单变更最迟 30s 生效
