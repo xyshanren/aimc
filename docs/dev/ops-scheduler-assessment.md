@@ -173,3 +173,16 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
 - CLI：`scripts/aimc.py ops status|jobs|backups|run <job_id>`。
 - 测试：`tests/test_ops_entry.py` 8 项。
 - 下一步：B（调度注册表 `intelligence/job_registry.py` + start_scheduler 遍历注册表 + 外部 timer 入册）。
+
+### 7.1 Phase B（2027-01-01 同日）：调度注册表
+
+- `intelligence/job_registry.py`（新）：`JobSpec`（id/name/func/trigger_factory/next_run_now/external/tags）
+  + `core_specs()`（15 条进程内核心 job，func 延迟导入避免与 scheduler 循环引用）
+  + `EXTERNAL_SPECS`（3 个 systemd timer 元数据，单一事实源）
+  + `register_core_jobs(sched)`（遍历 spec 逐条 `add_job(replace_existing=True)`；balance_sync 带 `next_run_time`）。
+- `intelligence/scheduler.py`：`start_scheduler()` 里 17 段命令式 `add_job`（15 核心 + CronTrigger 等）收成
+  `register_core_jobs(scheduler)` 一行；启动日志改为「共 N 个定时任务 (核心 15 + 采集 batch M)」；
+  采集 `batch_crawl_*` 仍由 sources 动态生成（未动）。
+- `dashboard/ops.py`：`EXTERNAL_TIMERS` 改读 `EXTERNAL_SPECS`（与注册表同源）。
+- 测试：`tests/test_job_registry.py` 4 项（id 唯一/trigger 可用/外部 spec/register_core_jobs/ops 同源）。
+- 下一步：C（C1 routes 拆分 → C2 待审源统一 → C3 channel quirks → C4 配置收敛 → C5 观察卡）。

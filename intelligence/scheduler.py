@@ -384,169 +384,11 @@ async def start_scheduler():
         {f"batch_crawl_{p}_{i}" for (p, i) in by_provider_interval},
     )
 
-    # 路由缓存定时刷新
-    scheduler.add_job(
-        _refresh_route_cache,
-        trigger=IntervalTrigger(seconds=settings.route_refresh_interval),
-        id="refresh_route_cache",
-        name="刷新路由缓存",
-        replace_existing=True,
-    )
-
-    # API-Sec-3 (2026-07-29): 每天扫 1 次 key 轮换 (30 天阈值)
-    scheduler.add_job(
-        _check_key_rotation_task,
-        trigger=IntervalTrigger(hours=24),
-        id="check_key_rotation",
-        name="key 轮换检查",
-        replace_existing=True,
-    )
-
-    # Phase 4 E3 (2026-07-29): 每天跑 1 次跨源交叉验证
-    scheduler.add_job(
-        _cross_source_detection_task,
-        trigger=IntervalTrigger(hours=24),
-        id="cross_source_detection",
-        name="跨源交叉验证",
-        replace_existing=True,
-    )
-
-    # Phase 4 v4.3.1 (2026-08-13): 月度跑 1 次官方源审查 (防止 commit 后漂移未察觉)
-    from apscheduler.triggers.cron import CronTrigger
-    scheduler.add_job(
-        _monthly_official_audit_task,
-        trigger=CronTrigger.from_crontab("0 6 1 * *"),  # 每月 1 日 6:00 AM
-        id="monthly_official_audit",
-        name="月度官方源审查",
-        replace_existing=True,
-    )
-
-    # V4.4 告警检查 (2026-08-21): 每 6 小时跑 1 次配额/账号/成本告警
-    # 之前 check_all_alerts 从未被注册 (死代码), 现补上调度
-    from intelligence.v44_alerts import check_all_alerts
-    scheduler.add_job(
-        check_all_alerts,
-        trigger=IntervalTrigger(hours=6),
-        id="v44_alerts_check",
-        name="V4.4 告警检查 (配额/账号/成本)",
-        replace_existing=True,
-    )
-
-    # 方案A (2026-08-14): 每周一 09:00 跑 suggest_changes
-    # 跟周报生成对齐: 周一 09:00 跑完 suggest_changes, 周报 09:00 拉取 pending 建议
-    scheduler.add_job(
-        _weekly_suggest_changes_task,
-        trigger=CronTrigger.from_crontab("0 9 * * 1"),  # 每周一 09:00
-        id="weekly_suggest_changes",
-        name="周建议生成 (方案A)",
-        replace_existing=True,
-    )
-
-    # 评测 P3 (2026-12-04): 每周一 09:10 跑使用数据回流修正
-    # 与方案A 错开 10 分钟 (两者都读 usage_logs, 错峰避免同时压库);
-    # 产出同写 model_change_suggestions (based_on 标 source=usage_feedback),
-    # 建议中心审批 + apply_suggestions 应用流程完全复用。
-    scheduler.add_job(
-        _weekly_usage_feedback_task,
-        trigger=CronTrigger.from_crontab("10 9 * * 1"),  # 每周一 09:10
-        id="weekly_usage_feedback",
-        name="周建议生成 (评测P3 用量回流)",
-        replace_existing=True,
-    )
-
-    # V4.9 (2026-08-25): Channel 智能探活 (基于 cooldown_manager.accounts_due_for_probe)
-    # 替代 V4.8.7 P7 的「失败 → 60s 后路由重试」机制
-    # 间隔: AIMC_HEALTH_PROBE_INTERVAL (默认 60s), 实际只探 needs_human=False 且到期的 account
-    from intelligence.channel_health import channel_health_probe, cooldown_cleanup_task
-    scheduler.add_job(
-        channel_health_probe,
-        trigger=IntervalTrigger(seconds=settings.health_probe_interval),
-        id="channel_health_probe",
-        name="Channel 智能探活 (基于状态机)",
-        replace_existing=True,
-    )
-
-    # V6.15 (2026-09-28): 配额桶恢复探测 — quota_exhausted 隔离桶发 1-token 真聊天,
-    # 感知上游窗口重置 / 用户后台手动重置 (GET /models 探活零 token 感知不到)。
-    # 调度间隔同探活; 实际节拍由 cooldown_manager._quarantine_probe 控制
-    # (首探 300s, 指数退避至 1800s), 无隔离桶时本 job 零开销。
-    from intelligence.channel_health import quota_recovery_probe_task
-    scheduler.add_job(
-        quota_recovery_probe_task,
-        trigger=IntervalTrigger(seconds=settings.health_probe_interval),
-        id="quota_recovery_probe",
-        name="配额桶恢复探测 (感知上游重置)",
-        replace_existing=True,
-    )
-
-    # V4.9: cooldown_manager.cleanup() 周期化 (调研发现从未被自动调过)
-    scheduler.add_job(
-        cooldown_cleanup_task,
-        trigger=IntervalTrigger(minutes=5),
-        id="cooldown_cleanup",
-        name="Cooldown 过期清理",
-        replace_existing=True,
-    )
-
-    # V4.9.1 防护 #3: account_health_log 表 retention (每天凌晨 3 点删 7 天前)
-    # 防止探活日志表无限增长 (1 channel 每天 1440 条, 不清理 1 年 52 万条)
-    # 注意: APScheduler 用 SQLAlchemy 持久化, 回调不能是 lambda (无法 pickle)
-    # 必须用模块级函数
-    from intelligence.channel_health import account_health_log_cleanup_task
-    scheduler.add_job(
-        account_health_log_cleanup_task,
-        trigger=CronTrigger.from_crontab("0 3 * * *"),
-        id="account_health_log_cleanup",
-        name="探活日志清理 (保留 N 天)",
-        replace_existing=True,
-    )
-
-    # Phase 3 体验 (2026-09-05): 优惠情报过期清理 (用户确认保留期 30 天)
-    # 1) end_date 已过的 active/upcoming 刷成 expired; 2) expired 超 30 天物理删除
-    from intelligence.promotion_cleanup import cleanup_expired_promotions_task
-    scheduler.add_job(
-        cleanup_expired_promotions_task,
-        trigger=CronTrigger.from_crontab("20 4 * * *"),
-        id="promotion_cleanup",
-        name="优惠情报过期清理 (保留 30 天)",
-        replace_existing=True,
-    )
-
-    # V4.9.3: request_transcripts 表 retention (每 6 小时清理超期转录)
-    # 转录日志默认关闭, 只有诊断时才开启; 开启后按 retention_hours 自动清理防膨胀
-    from intelligence.channel_health import transcript_log_cleanup_task
-    scheduler.add_job(
-        transcript_log_cleanup_task,
-        trigger=IntervalTrigger(hours=6),
-        id="transcript_log_cleanup",
-        name="转录日志清理 (保留 N 小时)",
-        replace_existing=True,
-    )
-
-    # 2026-10-20: 账户余额定期 sync (balance_cny 余额门的配套执行体, 8/14 设计
-    # 遗留 — sync 脚本从未存在, 门恒未激活)。当前仅 deepseek (用户拍板)。
-    # tick 1 分钟, 内部按 burn rate 自适应决定真 sync 与否 (空闲 6h 一次,
-    # 有流量按 headroom 加密) — 固定 10 分钟对空闲渠道是纯噪声。
-    # next_run_time=now: 重启后立即跑一次, 门即刻生效 (否则首次 sync 要等一个 tick)。
-    from intelligence.balance_sync import sync_account_balances, BALANCE_SYNC_TICK_MINUTES
-    scheduler.add_job(
-        sync_account_balances,
-        trigger=IntervalTrigger(minutes=BALANCE_SYNC_TICK_MINUTES),
-        next_run_time=datetime.now(tz=scheduler.timezone),
-        id="balance_sync",
-        name="账户余额 sync (deepseek 余额门, 自适应)",
-        replace_existing=True,
-    )
-
-    # A-2 (2026-09-08): 系统级盲区审计 — 全部在采源 7 天零变化检测 → 告警
-    # 9/8 实证: 错误页被当内容 → 14 天零变化检测无任何告警; 本任务是最后防线
-    scheduler.add_job(
-        intel_blindspot_audit_task,
-        trigger=IntervalTrigger(hours=6),
-        id="intel_blindspot_audit",
-        name="情报系统盲区审计 (A-2)",
-        replace_existing=True,
-    )
+    # V6.x (2027-01-01, Phase B): 声明式调度注册表 — 进程内核心 job 的单一事实源在
+    # intelligence/job_registry.py (core_specs + register_core_jobs), 不再逐段 add_job。
+    from intelligence.job_registry import register_core_jobs
+    _core_ids = register_core_jobs(scheduler)
+    logger.info(f"[调度注册表] 注册核心 job {len(_core_ids)} 个")
 
     # 轴2 补丁 (2026-11-04 晚): job_health 对账 — 死行会让"数据新鲜度"与
     # "调度任务健康"两张卡永久红/永久垃圾耗时 (job 改名/停用后旧 id 的行
@@ -569,7 +411,8 @@ async def start_scheduler():
     _watchdog_task = asyncio.create_task(scheduler_watchdog_task(scheduler))
 
     logger.info(
-        f"调度器已启动 (持久化模式), 共 {len(sources) + 4} 个定时任务, "
+        f"调度器已启动 (持久化模式), 共 {len(scheduler.get_jobs())} 个定时任务 "
+        f"(核心 {len(_core_ids)} + 采集 batch {len(by_provider_interval)}), "
         f"jobstore={_jobstore_url(Path(settings.db_path)).replace('sqlite:///', '')}"
         f" (V6.16 独立文件, 与业务库解耦)"
     )

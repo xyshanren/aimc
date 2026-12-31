@@ -43,11 +43,12 @@ REPORTS_DIR = PROJECT_ROOT / "reports"
 LAST_BACKUP_FILE = ".last_backup_ok"
 PUBLISH_MARKER = ".last_publish.json"
 
-# 进程外 systemd timer (只读展示; 保持 systemd 定时触发)
+# 进程外 systemd timer (只读展示; 单一事实源 = intelligence/job_registry.py EXTERNAL_SPECS)
+from intelligence.job_registry import EXTERNAL_SPECS as _EXTERNAL_SPECS
+
 EXTERNAL_TIMERS = [
-    {"id": "aimc-backup.timer", "name": "DB 备份 → COS", "schedule": "每日 03:30"},
-    {"id": "aimc-ops-guard.timer", "name": "运行护栏 (流量/磁盘/备份心跳)", "schedule": "每日 09:00"},
-    {"id": "aimc-weekly-report-system.timer", "name": "周报生成 + 推送", "schedule": "周一 09:00"},
+    {"id": s.id, "name": s.name, "schedule": (s.external or {}).get("schedule", "")}
+    for s in _EXTERNAL_SPECS
 ]
 _EXTERNAL_IDS = {t["id"] for t in EXTERNAL_TIMERS}
 
