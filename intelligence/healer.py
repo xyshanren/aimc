@@ -644,17 +644,26 @@ async def _alert_low_confidence(result: ParseResult, source):
     from db import crud
     from db.models import PromotionReviewQueue
 
-    # 1. 持久化到审查队列 (24h 内同 provider+title 去重)
+    # 1. 持久化到审查队列 (24h 内同 provider 且 (url 或 title) 相同去重)
+    # 2027-01-01: 旧去重只看 title — AI 每次解析标题措辞会变 ("订阅套餐" vs "套餐订阅"),
+    # 同一页面会被重复入队 (生产实证: sensenova token-plan 两条 pending, 同 url 不同 title)。
+    # 现在 url 也参与匹配 (页面 URL 稳定), 同 url 的 pending 只保留一条。
+    from sqlalchemy import or_
     raw_data_json = json.dumps(result.model_dump(), ensure_ascii=False)
+    review_url = result.url or source.url or ""
+    review_title = result.title or ""
     try:
         async with async_session_factory() as session:
+            dedup_cond = [
+                PromotionReviewQueue.provider == (result.provider or source.provider),
+                PromotionReviewQueue.approved == 0,
+                PromotionReviewQueue.created_at >= datetime.now() - timedelta(hours=24),
+            ]
+            match_cond = [PromotionReviewQueue.title == review_title]
+            if review_url:
+                match_cond.append(PromotionReviewQueue.url == review_url)
             existing = await session.execute(
-                select(PromotionReviewQueue.id).where(
-                    PromotionReviewQueue.provider == (result.provider or source.provider),
-                    PromotionReviewQueue.title == (result.title or ""),
-                    PromotionReviewQueue.approved == 0,
-                    PromotionReviewQueue.created_at >= datetime.now() - timedelta(hours=24),
-                ).limit(1)
+                select(PromotionReviewQueue.id).where(*dedup_cond, or_(*match_cond)).limit(1)
             )
             if existing.scalar_one_or_none() is not None:
                 logger.debug(

@@ -94,8 +94,46 @@
 3. `dashboard/routes.py` 拆分（C1）；
 4. channel quirks 收敛（C2）与配置收敛（C3）按需。
 
-## 5. 待拍板
+## 5. 已拍板（2027-01-01 第二轮）
 
-- 是否同意「不新建调度总线，做注册表 + 统一运维入口」这一方向？
-- 外部 systemd timer 是否允许从看板/API 触发（需要给 `aimc` 用户 3 个 unit 的 sudo 白名单），还是只读展示？
-- 先做 A（运维入口）还是 A+B 一起？
+- 同意「**不新建调度总线，做注册表 + 统一运维入口**」；
+- 3 个 systemd timer **只读展示**（保持 systemd 定时触发，不给触发 API）；
+- 实施顺序 **A → B → C**。
+
+## 6. 第二轮补充发现（2027-01-01）
+
+### 6.1 优惠审查两条重复（已修复）
+
+- **现象**：`promotion_review_queue` 两条 pending，同 url `https://www.sensenova.cn/token-plan`、
+  同 provider `sensenova`，标题措辞不同（"…套餐订阅" / "…订阅套餐"），created 20:43 / 21:46。
+- **根因**：`healer._alert_low_confidence` 去重键是 `(provider, title, approved=0, 24h)` —— AI 每次解析
+  标题措辞会变，同页面被重复入队；url 未参与匹配。
+- **修复**：去重条件加 `or_(title == ..., url == ...)`（url 稳定，同 url 的 pending 只留一条）；
+  测试 `tests/test_promotion_review_dedup.py`。生产重复行 id=14 已标 `rejected`（保留审计），id=15 保留待审。
+
+### 6.2 待审 / 观察类功能是否整合
+
+现有四个卡片分属三页、数据源与审批语义各不相同：
+
+| 卡片 | 位置 | 数据源 | 性质 |
+|---|---|---|---|
+| 待确认能力变更 | 情报页 `/api/pending-review` | `model_capabilities_log` approved=0 | 待审（有 approve/reject） |
+| 优惠审查 | 情报页 `/api/promotion-reviews` | `promotion_review_queue` approved=0 | 待审（有 approve/reject） |
+| 发现但不可路由 | 情报页（前端拼 3 个端点） | registry + prices + groups 合成 | 只读观察 |
+| 自动入组观察 | 运维页 `/api/ops/auto-join-metrics` | 自动入组统计 | 只读观察 |
+| 使用数据回流修正 | 评测页 `/api/eval/usage-suggestions` | 已写 `model_change_suggestions`（origin=usage_feedback） | 待审（已进建议中心）+ 生成触发器 |
+
+建议按「**待审类 → 建议中心；观察类 → 系统总览**」整合（纳入 C 序列）：
+
+1. **待审类并入统一建议中心**（`/api/suggestions/unified` 现有 model/group/price 三源，扩为五源）：
+   - `promotion`（`promotion_review_queue` approved=0）→ 批准/拒绝沿用现有语义（approve 写 promotions）
+   - `capability`（`model_capabilities_log` approved=0）→ 批准/拒绝沿用现有语义
+   - 看板「建议中心」卡与顶栏 badge 自然覆盖；情报页原卡片可保留为筛选视图或撤掉
+2. **只读观察类归入统一运维入口**（A 的 `/api/ops/status` 或 `/api/ops/observations`）：
+   发现但不可路由（服务端算好，替代前端 3 端点合成）、自动入组观察 → 运维页「系统总览」区块；
+   情报页/评测页保留跳转。
+3. **使用数据回流修正**：列表已进建议中心（origin=usage_feedback），评测页卡片保留「生成建议」按钮即可
+   （或改为跳转建议中心）。
+
+修订后的 C 序列：C1 `dashboard/routes.py` 拆分 → C2 待审源统一（promotion/capability 进 unified）→
+C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览（可随 A 一起做）。
