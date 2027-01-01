@@ -42,6 +42,27 @@ from dashboard.api.common import (  # noqa: F401
 router = APIRouter()
 
 
+def _channel_quirks_view(ch: Channel) -> list:
+    """C3: 该渠道当前生效的怪癖 key 列表 (channel_quirks 注册表)"""
+    from gateway.channel_quirks import active_quirks
+    return active_quirks({
+        "drop_params": ch.drop_params,
+        "requires_reasoning_echo": ch.requires_reasoning_echo,
+        "sanitize_tool_history": ch.sanitize_tool_history,
+        "sanitize_message_reasoning": ch.sanitize_message_reasoning,
+        "provider_type": ch.provider_type,
+        "provider": ch.provider,
+    })
+
+
+@router.get("/api/channel-quirks")
+async def get_channel_quirks():
+    """C3: 渠道怪癖注册表目录 (key / stage / label)"""
+    from gateway.channel_quirks import quirk_catalog
+    items = quirk_catalog()
+    return {"count": len(items), "items": items}
+
+
 @router.get("/api/channels")
 async def get_channels_status(session: AsyncSession = Depends(get_session)):
     """渠道状态列表 (P1-12: 加 api_base / api_style / supports_prompt_cache)"""
@@ -66,6 +87,8 @@ async def get_channels_status(session: AsyncSession = Depends(get_session)):
             "disable_thinking_pass_through": ch.disable_thinking_pass_through,
             # Phase B (2026-09-11): 思考注入开关 (1=proxy 注入 enable_thinking:false, 默认关)
             "disable_thinking_inject": ch.disable_thinking_inject,
+            # C3: 生效的渠道怪癖 (channel_quirks 注册表)
+            "quirks": _channel_quirks_view(ch),
             "accounts": len(ch.accounts),
             "active_accounts": len([a for a in ch.accounts if a.status == "active"]),
         }

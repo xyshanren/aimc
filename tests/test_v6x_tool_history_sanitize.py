@@ -363,14 +363,14 @@ def test_tool_content_text_variants():
 # ============================================================
 
 def test_proxy_hook_gated_by_channel_flag():
-    """proxy 源码: sanitize_tool_history 渠道标记门控 + 挂在 reasoning echo 之后"""
+    """C3: proxy 走 channel_quirks 注册表; 表内 body 顺序 = 执行顺序 (reasoning echo → tool 清洗)"""
     import gateway.proxy as proxy_mod
     import inspect
     src = inspect.getsource(proxy_mod)
-    assert 'channel.get("sanitize_tool_history")' in src, \
-        "应有渠道标记门控"
-    assert src.index('channel.get("sanitize_tool_history")') > \
-        src.index('channel.get("requires_reasoning_echo")'), \
+    assert "apply_body_quirks(body, channel)" in src, "proxy 应调用怪癖注册表入口"
+    from gateway.channel_quirks import QUIRKS
+    body_keys = [q.key for q in QUIRKS if q.stage == "body"]
+    assert body_keys.index("sanitize_tool_history") > body_keys.index("requires_reasoning_echo"), \
         "清洗钩子应在 reasoning echo 之后"
 
 

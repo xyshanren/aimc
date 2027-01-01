@@ -116,13 +116,14 @@ def test_empty_messages_untouched():
 # ============================================================
 
 def test_proxy_hook_gated_by_channel_flag():
+    """C3: proxy 走 channel_quirks 注册表; body 表内顺序 tool 清洗 → message reasoning 去重"""
     import inspect
     import gateway.proxy as proxy_mod
     src = inspect.getsource(proxy_mod)
-    assert 'channel.get("sanitize_message_reasoning")' in src, \
-        "应有渠道标记门控"
-    assert src.index('channel.get("sanitize_message_reasoning")') > \
-        src.index('channel.get("sanitize_tool_history")'), \
+    assert "apply_body_quirks(body, channel)" in src, "proxy 应调用怪癖注册表入口"
+    from gateway.channel_quirks import QUIRKS
+    body_keys = [q.key for q in QUIRKS if q.stage == "body"]
+    assert body_keys.index("sanitize_message_reasoning") > body_keys.index("sanitize_tool_history"), \
         "清洗钩子应在 tool 历史清洗之后"
 
 

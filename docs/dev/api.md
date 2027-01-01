@@ -132,7 +132,19 @@ curl http://localhost:18080/dashboard/api/channels \
   -H "Authorization: Bearer $AIMC_DASHBOARD_TOKEN"
 ```
 
-返回所有渠道列表（含 `id, name, provider, api_base, api_style, supports_prompt_cache, status`）。
+返回所有渠道列表（含 `id, name, provider, api_base, api_style, supports_prompt_cache, status,
+drop_params, auto_drop_params, disable_thinking_pass_through, disable_thinking_inject, quirks`）。
+`quirks`（C3，2027-01-01）为该渠道当前生效的渠道怪癖 key 列表（`gateway/channel_quirks.py` 注册表）。
+
+### GET /dashboard/api/channel-quirks（C3，2027-01-01）
+
+渠道怪癖注册表目录（`key / stage / label`），与 proxy 实际执行同源。
+
+```bash
+curl http://localhost:18080/dashboard/api/channel-quirks \
+  -H "Authorization: Bearer $AIMC_DASHBOARD_TOKEN"
+# {"count": 6, "items": [{"key": "drop_params", "stage": "param", "label": "..."}, ...]}
+```
 
 ### PUT /dashboard/api/channels/{channel_id}
 

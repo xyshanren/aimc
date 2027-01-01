@@ -25,6 +25,7 @@
 │  │ embeddings.py /v1/embeddings + /v1/rerank 直通           │ │
 │  │ proxy.py      上游透传 (body 改写/cache 注入/drop_params/ │ │
 │  │               用量落库/cooldown/告警)                    │ │
+│  │ channel_quirks.py 渠道怪癖注册表 (C3: 清洗/参数/头/base_url)│ │
 │  │ router.py     路由决策引擎 RouteEngine (单例)            │ │
 │  │ quota.py      账号多维限额 + 用户日/月 token 限额         │ │
 │  │ limiter.py    内存滑动窗口频限 (QPM/TPM/并发/日)          │ │
@@ -179,8 +180,11 @@ RouteEngine (单例 route_engine)
 
 ```
 forward_request(channel, body, headers, requested_model, actual_model)
-├── body 加工: _strip_thinking_fields / _inject_thinking_off / _drop_params
-│             / _auto_learn_drop_params / _maybe_rewrite_body_model
+├── body 加工: _strip_thinking_fields / _inject_thinking_off
+│             / apply_param_quirks (drop_params) / _maybe_rewrite_body_model
+│             / apply_body_quirks (channel_quirks 注册表)
+│             / apply_header_quirks (local 去 Authorization) / resolve_base_url
+│             / _auto_learn_drop_params (400 学习)
 ├── _inject_prompt_cache()        [P1-8 + P3 (2026-08-21)]
 │   ├── OpenAI 风格: prompt_cache_key = 稳定前缀分段 hash
 │   │   (全量 system + 首条非 system, 各截断 4096 字符;
@@ -197,6 +201,27 @@ forward_request(channel, body, headers, requested_model, actual_model)
     ├── _build_aimc_headers()     X-AIMC-* response headers
     └── _schedule_usage_log()      async fire-and-forget
 ```
+
+### `gateway/channel_quirks.py` — 渠道怪癖注册表（C3，2027-01-01）
+
+渠道特有 400 兜底 / 参数剥离 / 请求头 / base_url 特判从 proxy 内联 if 收敛为声明式表 `QUIRKS`
+（有序，表内顺序即执行顺序）：
+
+| key | stage | 作用 |
+|---|---|---|
+| `drop_params` | param | 顶层参数 deny-list 剥离（`messages/model/stream` 永留） |
+| `requires_reasoning_echo` | body | 补齐缺失 `reasoning_content` 占位（DeepSeek 官方 rc 回传） |
+| `sanitize_tool_history` | body | 清洗 tool_call/tool_result 配对（MiniMax 2013 / ModelScope） |
+| `sanitize_message_reasoning` | body | 删除与 `reasoning_content` 并存的 `assistant.reasoning`（sensenova 双字段 400） |
+| `provider_type:local` | header | 本地模型（vllm 等）跳过 `Authorization` 头 |
+| `provider:sensenova` | base_url | `base_url` 可由 `SENSENOVA_BASE_URL` env 覆盖 |
+
+- proxy 只调四个入口：`apply_param_quirks` / `apply_body_quirks` / `apply_header_quirks` /
+  `resolve_base_url`；旧函数名（`_sanitize_*` / `_drop_params` 等）在 proxy 仍 re-export（测试兼容）。
+- 新增怪癖 = `db/models.py` 加同名列（+ `schema_align` 登记）→ 本文件 `QUIRKS` 加一条 →
+  router 渠道 dict 透传 → 测试。
+- 可观测：`quirk_catalog()` / `active_quirks(channel)`；看板 `GET /api/channels` 每行带 `quirks`，
+  `GET /api/channel-quirks` 返回目录。
 
 ### `gateway/quota.py` — 多维限额检查
 

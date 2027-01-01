@@ -216,3 +216,19 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
 - 测试：`tests/test_suggestions_unified.py` 新增 3 项（五源列表 + status 过滤 / 两源批准 + 幂等 /
   两源拒绝 + 幂等）。
 - 下一步：C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览。
+
+### 7.4 Phase C3（2027-01-01 同日）：channel quirks 注册表
+
+- `gateway/channel_quirks.py`（新）：`QUIRKS` 声明式表 6 条（有序，表内顺序即执行顺序）——
+  `drop_params`(param) / `requires_reasoning_echo` / `sanitize_tool_history` /
+  `sanitize_message_reasoning`(body) / `provider_type:local`(header) / `provider:sensenova`(base_url)；
+  实现函数从 `gateway/proxy.py` 迁入（`_sanitize_*` / `_drop_params` / `_parse_drop_params` /
+  `_fill_reasoning_content` / `_tool_content_text`），proxy 保留 re-export（旧测试/调用方兼容）。
+- proxy 接线：`forward_request` 里 3 段 `if channel.get("sanitize_*")` + local 头特判 + drop_params +
+  base_url env 特判收成四个入口调用：`apply_param_quirks` / `apply_body_quirks` /
+  `apply_header_quirks` / `resolve_base_url`（`_resolve_effective_base_url` 改为 delegate）。
+- 可观测：`quirk_catalog()` / `active_quirks(channel)`；`GET /api/channels` 每行加 `quirks` 字段；
+  新增 `GET /api/channel-quirks` 目录端点。
+- 测试：`tests/test_channel_quirks.py` 9 项；更新 `test_v6x_tool_history_sanitize` /
+  `test_v6x_message_reasoning_sanitize` 的源码挂点断言（改为断言 proxy 调注册表 + 表内顺序）。
+- 下一步：C4 配置收敛（`Settings(.env) > settings_runtime(DB) > 默认` 优先级文档化 + 周期配置核对）。
