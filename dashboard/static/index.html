@@ -322,19 +322,7 @@
                 </div>
             </div>
             <div class="card">
-                <div class="card-title"><span class="card-title-main">待审项</span><span class="card-title-sub">已统一并入运维页「待审建议」卡 (五源)</span></div>
-                <div class="card-body">
-                    <p class="meta">优惠审查 / 待确认能力变更 / 待确认价行建议 已并入运维页「待审建议」统一审批（model · group · price · promotion · capability）→ <a href="#/ops">前往运维页</a></p>
-                </div>
-            </div>
-            <div class="card">
-                <div class="card-title"><span class="card-title-main">发现但不可路由</span><span class="card-title-sub">三态分级: 缺价行(在组/不在组) · 仅 raw 键 — B/C 默认折叠</span></div>
-                <div class="card-body">
-                    <div id="unroutable-list"><div class="loading">加载中…</div></div>
-                </div>
-            </div>
-            <div class="card">
-                <div class="card-title"><span class="card-title-main">周报</span><span class="card-title-sub">每周一 09:00 推送</span></div>
+                <div class="card-title"><span class="card-title-main">周报</span><span class="card-title-sub">每周一 09:00 生成 · 飞书推送</span></div>
                 <div class="card-body">
                     <div class="report-toolbar">
                         <button class="btn btn-sm" onclick="loadReportsList(); loadWeeklyReportLatest()">刷新</button>
@@ -350,33 +338,42 @@
         <section class="page" id="page-ops">
             <div class="card">
                 <div class="card-title">
-                    <span class="card-title-main">系统总览 <span id="ops-overview-badge" class="badge">—</span></span>
-                    <span class="card-title-sub">调度器 · 外部定时器 (只读) · 备份 · 周报 · 待处理 · 观察</span>
-                    <button class="btn btn-sm" onclick="loadOpsOverview()">刷新</button>
+                    <span class="card-title-main">系统总览</span>
+                    <span class="card-title-sub">调度器 · 外部定时器 (只读) · 备份 · 周报 · 配置 · 待处理 · 不可路由</span>
+                    <button class="btn btn-sm" onclick="loadOpsOverview(); loadJobsHealth()">刷新</button>
                 </div>
                 <div class="card-body" id="ops-overview-body">
                     <div class="loading">加载中…</div>
                 </div>
+                <div class="card-body" style="border-top:1px solid var(--border-muted);">
+                    <details id="jobs-health-details">
+                        <summary style="cursor:pointer;font-size:12px;font-weight:600;">
+                            调度任务明细 <span id="jobs-health-count" class="badge">0</span>
+                            <span id="jobs-health-summary-inline" class="text-muted" style="font-weight:normal;font-size:11px;"></span>
+                        </summary>
+                        <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;margin-top:8px;">
+                            <div class="donut">
+                                <div class="donut-bg" id="freshness-donut"></div>
+                                <div class="donut-text">
+                                    <div class="donut-value" id="freshness-pct">--%</div>
+                                    <div class="donut-label" id="freshness-total">0 / 0 健康</div>
+                                </div>
+                            </div>
+                            <div id="jobs-health-summary" style="font-size:12px;color:var(--text-secondary);"></div>
+                        </div>
+                        <div class="scroll-y-420" id="jobs-health-list" style="margin-top:8px;">
+                            <div class="loading">加载中…</div>
+                        </div>
+                    </details>
+                </div>
             </div>
             <div class="card">
                 <div class="card-title">
-                    <span class="card-title-main">调度任务健康 <span id="jobs-health-count" class="badge">0</span></span>
-                    <span class="card-title-sub">数据新鲜度 · 失败现场 · 耗时 — 原「数据新鲜度」卡已并入 (2026-11-04)</span>
+                    <span class="card-title-main">发现但不可路由</span>
+                    <span class="card-title-sub">路由健康 · 三态分级: A 缺价行且在活跃组 (优先) · B 缺价行不在组 · C 仅 raw 键 — B/C 默认折叠</span>
                 </div>
                 <div class="card-body">
-                    <div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;">
-                        <div class="donut">
-                            <div class="donut-bg" id="freshness-donut"></div>
-                            <div class="donut-text">
-                                <div class="donut-value" id="freshness-pct">--%</div>
-                                <div class="donut-label" id="freshness-total">0 / 0 健康</div>
-                            </div>
-                        </div>
-                        <div id="jobs-health-summary" style="font-size:12px;color:var(--text-secondary);"></div>
-                    </div>
-                </div>
-                <div class="card-body scroll-y-420" id="jobs-health-list">
-                    <div class="loading">加载中…</div>
+                    <div id="unroutable-list"><div class="loading">加载中…</div></div>
                 </div>
             </div>
             <div class="card">

@@ -237,6 +237,13 @@ writable / value_len / updated_at，不回显值）、`unknown_keys` 配置漂�
 `local`（本地 `backups/` 列表 + 心跳）+ `cos`（COS `aimc-bp/` 列表，best-effort，配置缺失/网络失败
 时 `available=false`）。
 
+### GET /dashboard/api/ops/unroutable（2027-01-01）
+
+「发现但不可路由」三态分桶明细（运维页路由健康卡数据源；与 `/api/ops/status.unroutable` 摘要同源）：
+`a_in_group`（缺价行且在活跃组，优先处理）/ `b_other`（缺价行不在组）/ `c_raw_only`（仅 raw 键价行）
+各为 `[{model_id, tier, status, in_group}]`，另 `non_chat`（非聊天类只计数不列）与 `count`。
+替代旧前端 3 端点（registry/models + prices + registry/groups）客户端合成。
+
 ### POST /dashboard/api/ops/jobs/{job_id}/run
 
 进程内任务立即执行（往 APScheduler 追加一次性 `date` job）。**外部 systemd timer 只读，返回 400**

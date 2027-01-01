@@ -715,75 +715,25 @@ async function loadGroupRouting() {
 // 原 renderPriceSuggestions / approvePriceSuggestion / rejectPriceSuggestion 已删除;
 // 后端 /api/price-suggestions 端点保留。
 
-// ==== 2026-11-04 (P4): 发现但不可路由 — 三态分级 v2 ====
-// 口径 (每模型一个桶):
+/// ==== 发现但不可路由 — 三态分级 (运维页路由健康视图; 2027-01-01 从情报页迁入运维页) ====
+// 口径 (每模型一个桶, 服务端 /api/ops/unroutable 计算, 与 /api/ops/status.unroutable 摘要同源):
 //   A 缺价行·在活跃组  — canonical/raw 都没有 ∧ 在任一活跃组成员里 → 真要处理
 //                       (组路由候选只认规范名精确价行, 这个模型组路由永远选不到)
 //   B 缺价行·不在组    — 多为退役/虚标旧模型, 建议清理 registry 而不是补价
 //   C 仅 raw 键价行    — deepseek-ai/DeepSeek-R1 这类 raw 行: 直接请求走 fuzzy
 //                       可路由, 但组路由进不了候选 → 动作=补规范名键 (非"没价")
-//   canonical 命中     → 不列
-// 页面侧用三个既有端点合成, 不新增后端查询。
-// raw 命中判定用"末段相等" (deepseek-ai/DeepSeek-R1 → deepseek-r1): 比服务端
-// fuzzy (前缀剥离/共同子串) 保守, 只会把 fuzzy 可路由的误标成缺价, 不会漏报。
-// 非聊天类关键词与 gateway/group_rules.NON_CHAT_KW 同源 (展示层过滤)。
-const NON_CHAT_KW_JS = [
-    'embed', 'rerank', 'asr', 'speech', 'voice', 'tts', 'ocr', 'image',
-    'video', 'i2v', 't2v', 'caption', 'kolors', 'lora', 'diffusion',
-    'gsr', 'flux', '/wan', 'decision',
-];
-function isChatModelId(modelId) {
-    const low = (modelId || '').toLowerCase();
-    return !NON_CHAT_KW_JS.some(k => low.includes(k));
-}
-
-function _priceKeyTails(prices) {
-    // canonical 键全集 + raw 键尾段全集 (小写)
-    const canonical = new Set();
-    const rawTails = new Set();
-    for (const p of prices || []) {
-        for (const key of [p.model, p.raw_model_id]) {
-            if (!key) continue;
-            const low = key.toLowerCase();
-            canonical.add(low);
-            rawTails.add(low.split('/').pop());
-        }
-    }
-    return { canonical, rawTails };
-}
-
+//   canonical 命中     → 不列; 非聊天类 (向量/重排/生图等) 只计数不列
 async function loadUnroutableModels() {
     const container = document.getElementById('unroutable-list');
     if (!container) return;
     try {
-        const [regResp, priceResp, groupResp] = await Promise.all([
-            authFetch('/dashboard/api/registry/models'),
-            authFetch('/dashboard/api/prices'),
-            authFetch('/dashboard/api/registry/groups'),
-        ]);
-        if (!regResp.ok || !priceResp.ok || !groupResp.ok) {
-            throw new Error('HTTP ' + regResp.status + '/' + priceResp.status + '/' + groupResp.status);
-        }
-        const reg = await regResp.json();
-        const prices = await priceResp.json();
-        const groupsData = await groupResp.json();
-
-        const { canonical, rawTails } = _priceKeyTails(prices);
-        const memberSet = new Set();
-        for (const g of (groupsData.groups || [])) {
-            for (const m of (g.members || [])) memberSet.add(m.model_id);
-        }
-
-        const buckets = { a_in_group: [], b_other: [], c_raw_only: [] };
-        let nonChat = 0;
-        for (const m of (reg.models || [])) {
-            if (m.status === 'deprecated') continue;
-            if (!isChatModelId(m.model_id)) { nonChat++; continue; }
-            const low = m.model_id.toLowerCase();
-            if (canonical.has(low)) continue;
-            if (rawTails.has(low)) { buckets.c_raw_only.push(m); continue; }
-            (memberSet.has(m.model_id) ? buckets.a_in_group : buckets.b_other).push(m);
-        }
+        const resp = await authFetch('/dashboard/api/ops/unroutable');
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        const a = data.a_in_group || [];
+        const b = data.b_other || [];
+        const c = data.c_raw_only || [];
+        const nonChat = data.non_chat || 0;
 
         const renderTable = (models, hintFn) => {
             let h = '<table class="data-table" style="width:100%;font-size:12px;"><thead><tr>'
@@ -794,7 +744,7 @@ async function loadUnroutableModels() {
                     + '<td><code>' + esc(m.model_id) + '</code></td>'
                     + '<td>' + esc(m.tier || '—') + '</td>'
                     + '<td>' + esc(m.status) + '</td>'
-                    + '<td>' + (memberSet.has(m.model_id) ? '✓' : '—') + '</td>'
+                    + '<td>' + (m.in_group ? '✓' : '—') + '</td>'
                     + '<td class="text-muted">' + esc(hintFn(m)) + '</td>'
                     + '</tr>';
             }
@@ -805,33 +755,36 @@ async function loadUnroutableModels() {
             ? '真·缺价行: 组路由选不到它 — 确认渠道供应后配规范名价行'
             : '真·缺价行: 先确认渠道真供应, 再配价行 (无渠道保持 inactive)';
         const bHint = () => '多为退役/虚标旧模型: 不建议盲目补价, 建议清理 registry 或忽略';
-        const cHint = (m) => '仅 raw 键价行 (fuzzy 可路由): 补规范名键后才能进组路由候选';
+        const cHint = () => '仅 raw 键价行 (fuzzy 可路由): 补规范名键后才能进组路由候选';
 
-        let html = `<p class="meta">缺价行 <strong>${buckets.a_in_group.length + buckets.b_other.length}</strong>`
-            + ` (在活跃组 <strong class="text-danger">${buckets.a_in_group.length}</strong>)`
-            + ` · 仅 raw 键 ${buckets.c_raw_only.length}`
-            + (nonChat ? ` · 另有 ${nonChat} 个非聊天类(向量/重排/生图等)未列` : '')
-            + '</p>';
-
-        if (buckets.a_in_group.length) {
+        const total = a.length + b.length + c.length;
+        let html = '<div class="flex gap-sm" style="flex-wrap:wrap;margin-bottom:6px;">'
+            + '<span class="badge ' + (a.length ? 'badge-danger' : '') + '">A 在活跃组 ' + a.length + '</span>'
+            + '<span class="badge ' + (b.length ? 'badge-warn' : '') + '">B 不在组 ' + b.length + '</span>'
+            + '<span class="badge ' + (c.length ? 'badge-warn' : '') + '">C 仅 raw 键 ' + c.length + '</span>'
+            + (nonChat ? '<span class="badge">非聊天类 ' + nonChat + ' (未列)</span>' : '')
+            + '</div>';
+        if (total === 0) {
+            html += '<p class="text-success" style="font-size:12px;margin:4px 0;">✓ registry 内聊天模型都有 canonical 价行</p>';
+            container.innerHTML = html;
+            return;
+        }
+        if (a.length) {
             html += '<div style="font-weight:600;font-size:12px;margin:6px 0 2px;">'
-                + `A · 缺价行且在活跃组 (${buckets.a_in_group.length}) — 优先处理</div>`;
-            html += renderTable(buckets.a_in_group, aHint);
+                + 'A · 缺价行且在活跃组 (' + a.length + ') — 优先处理</div>';
+            html += renderTable(a, aHint);
+        } else {
+            html += '<p class="text-muted" style="font-size:12px;margin:2px 0;">A · 无 (没有"在组但缺价行"的模型)</p>';
         }
         const details = (open, title, body) => '<details' + (open ? ' open' : '') + ' style="margin-top:8px;">'
             + '<summary style="cursor:pointer;font-size:12px;font-weight:600;">' + title + '</summary>'
             + '<div style="margin-top:4px;">' + body + '</div></details>';
-
         html += details(false,
-            `B · 缺价行但不在任何组 (${buckets.b_other.length}) — 多为旧模型, 默认折叠`,
-            buckets.b_other.length ? renderTable(buckets.b_other, bHint) : '<p class="meta">无</p>');
+            'B · 缺价行但不在任何组 (' + b.length + ') — 多为旧模型, 默认折叠',
+            b.length ? renderTable(b, bHint) : '<p class="meta">无</p>');
         html += details(false,
-            `C · 仅 raw 键价行 — fuzzy 可路由但进不了组路由候选 (${buckets.c_raw_only.length})`,
-            buckets.c_raw_only.length ? renderTable(buckets.c_raw_only, cHint) : '<p class="meta">无</p>');
-
-        if (!buckets.a_in_group.length && !buckets.b_other.length && !buckets.c_raw_only.length) {
-            html = '<p class="loading">✓ registry 内聊天模型都有 canonical 价行</p>';
-        }
+            'C · 仅 raw 键价行 — fuzzy 可路由但进不了组路由候选 (' + c.length + ')',
+            c.length ? renderTable(c, cHint) : '<p class="meta">无</p>');
         container.innerHTML = html;
     } catch (e) {
         container.innerHTML = '<p class="error">加载失败: ' + esc(e.message) + '</p>';
@@ -1699,6 +1652,9 @@ async function loadSuggestionsList() {
             html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
             html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc((s.source === 'model') ? _suggestionChangeText(s) : (s.detail || '—')) + '</div>';
             if (s.url) html += '<div style="font-size:11px;"><a href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(s.url) + '</a></div>';
+            if (s.source === 'promotion') {
+                html += '<div class="text-muted" style="font-size:11px;">批准 → 入 promotions 表（情报页「优惠情报」可见）；同 URL 24h 内 / 7 天内同事件会被去重跳过</div>';
+            }
             if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
             html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (conf >= 0.7 ? 'confidence-fill-high' : (conf >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (conf * 100) + '%;"></div></div>';
             html += '<div class="flex gap-sm mt-sm">';
@@ -1795,20 +1751,21 @@ function fmtLatency(ms) {
 const METRIC_DEFS = {
     tokens:       { label: 'Token',       desc: '模型输入+输出 token 总量' },
     requests:     { label: '请求数',      desc: '计入统计的请求次数' },
-    cacheHit:     { label: 'Cache 命中率', desc: 'cached_tokens / input_tokens，按当前统计窗口聚合' },
+    reasoning:    { label: '思考',        desc: '思考 token 数 (上游 usage.completion_tokens_details.reasoning_tokens); 上游未返回/NULL 不计, 非思考模型恒 0' },
+    cacheHit:     { label: 'Cache 命中率', desc: '缓存命中 token / 输入 token (cached_tokens + cache_read), 按当前统计窗口聚合' },
     cacheSaved:   { label: 'Cache 收益',  desc: '缓存命中相对未命中省下的钱 = 命中 token × (输入价 − 缓存价), 逐「渠道×模型」取该渠道自身价; 无缓存价的渠道 (免费/按次计费) 不计收益; 与成本审计的「标价节省」口径不同' },
     cachePriced:  { label: '可算价覆盖',  desc: '有可用缓存价的命中 token 占比 — 低表示大部分命中 token 落在无缓存价的渠道, 收益数字偏保守' },
-    paid:         { label: '实付',        desc: '实际计费成本 (cost_yuan)' },
+    paid:         { label: '实付',        desc: '实际计费成本 (cost_yuan; 订阅/免费渠道为 0)' },
     listPrice:    { label: '官方标价',    desc: '按厂商公开标价估算的成本 (list_cost_yuan)' },
-    listSaved:    { label: '标价节省',    desc: '官方标价 − 实付，只统计标价已知的请求；与 Cache 节省口径不同' },
-    coverage:     { label: '标价覆盖率',  desc: '标价已知请求 / 总请求，覆盖率低时标价节省偏保守' },
-    routeSuccess: { label: '路由成功率',  desc: '按分组路由的匹配情况 (Agent 视角)，非 Cache 命中率' },
-    latency:      { label: '平均延迟',    desc: '请求端到端耗时的日均值' },
+    listSaved:    { label: '标价节省',    desc: '官方标价 − 实付, 只统计标价已知的请求; 与 Cache 收益口径不同' },
+    coverage:     { label: '标价覆盖率',  desc: '标价已知请求 / 总请求, 覆盖率低时标价节省偏保守' },
+    routeSuccess: { label: '路由成功率',  desc: '按分组路由的匹配情况 (Agent 视角): 命中组内候选 vs fallback/未匹配, 非 Cache 命中率' },
+    latency:      { label: '平均延迟',    desc: '请求端到端耗时的日均值 (含失败请求)' },
     // V6.10 性能统计卡 (用量页)
     p50Latency:   { label: 'P50 延迟',    desc: '近窗口内成功请求延迟的中位数 (nearest-rank, 秒)' },
     p95Latency:   { label: 'P95 延迟',    desc: '近窗口内成功请求延迟的 95 分位 (nearest-rank, 秒)' },
     effTokPerS:   { label: '有效 tok/s',  desc: 'Σ输出token / Σ总耗时(秒); 含 prefill 时长, 大上下文请求会被稀释, 需结合平均输入对比' },
-    ttft:         { label: 'TTFT',        desc: '首 token 到达延迟均值 (V6.10 新采集列, 部署初期覆盖 0 显示 —); NULL=非流式/错误流' },
+    ttft:         { label: 'TTFT',        desc: '首 token 到达延迟均值 (流式请求; NULL=非流式/错误流, 无数据显示 —)' },
     cacheReadPct: { label: '缓存命中',    desc: '缓存读取 tokens / 总输入 tokens (按成功请求聚合)' },
     // V6.12 用户与 Key 用量卡 (用量页)
     share:        { label: '占比',        desc: '该用户/Key 的 Token 量占全池总 Token 的百分比' },
@@ -1821,34 +1778,53 @@ function mdTitle(key) {
     return def ? ` title="${esc(def.desc)}"` : '';
 }
 
-// 卡片/全局级口径 (2026-09-13): METRIC_DEFS 覆盖不了的时间窗口与整卡语义。
+// 卡片/全局级口径: METRIC_DEFS 覆盖不了的时间窗口与整卡语义 (按页面分组)。
 // 指标口径速查卡 (运维页) 由 METRIC_DEFS + CARD_DEFS 同源渲染 — 改这里即可,
 // 表头 tooltip 与速查卡永远一致, 无第二份手工清单可漂移。
 const CARD_DEFS = [
-    { label: '统计窗口 (全局 24h/7d/30d)', desc: '滚动窗口 now − N×24h, 非自然日; 图表 24h 档按小时、7d/30d 档按日分桶, 缺桶补零' },
-    { label: '用量统计', desc: 'usage/summary 按时间桶聚合; 旧"最近 N 个有数据的自然日"口径已废弃' },
-    { label: 'Top 模型 (概览)', desc: '按请求数排序取前 5; 成本审计页保持按标价排序' },
-    { label: '成本审计', desc: '按当前 tab (模型/分组/用户) 聚合, 按标价降序; 覆盖率低时标价节省偏保守' },
-    { label: '今日摘要', desc: '近 24 小时请求数 + 账号/积压异常速览 (滚动窗口)' },
-    { label: '路由成功率', desc: '按分组路由匹配情况 (Agent 视角), 与 Cache 命中率无关' },
-    { label: '24h 瞬时冷却记录', desc: 'badge 观察到的瞬时冷却流水, 时间为本地时间; 冷却 15~60s 自愈属正常' },
+    { page: '概览', label: '今日摘要', desc: '近 24 小时请求数 + 账号/积压异常速览 (滚动窗口, 固定 24h 不跟随全局时间范围)' },
+    { page: '概览', label: '实时状态', desc: '总 Token / 请求数 / Cache 命中率 / Cache 收益 KPI, 跟随全局时间范围' },
+    { page: '概览', label: '标价 vs 实付', desc: '按时间桶对比官方标价估算与实付成本 (双线图, 跟随全局时间范围)' },
+    { page: '概览', label: 'Top 模型', desc: '按请求数排序取前 5; 成本审计页保持按标价排序' },
+    { page: '概览', label: '分组概览', desc: '各 tier: 组近窗口请求/Token/成本概览 (组路由视角)' },
+    { page: '成本', label: '成本审计', desc: '按当前 tab (模型/分组/用户) 聚合, 按标价降序; 覆盖率低时标价节省偏保守; 按用户 tab 可展开 key 明细' },
+    { page: '成本', label: 'Cache 收益', desc: '命中 token × (输入价 − 缓存价), 逐「渠道×模型」取该渠道自身价; 环图 + 渠道表' },
+    { page: '用量', label: '统计窗口 (全局 24h/7d/30d)', desc: '滚动窗口 now − N×24h, 非自然日; 图表 24h 档按小时、7d/30d 档按日分桶, 缺桶补零' },
+    { page: '用量', label: '用量统计', desc: 'usage/summary 按时间桶聚合; 旧"最近 N 个有数据的自然日"口径已废弃' },
+    { page: '用量', label: '用户与 Key 用量 / 趋势', desc: '按调用方聚合 (含 key 下钻), 走全局 API key 的请求记 (未鉴权/legacy); 趋势按 Token 堆叠' },
+    { page: '用量', label: '路由成功率', desc: '按分组路由匹配情况 (Agent 视角), 与 Cache 命中率无关' },
+    { page: '用量', label: '性能统计', desc: '成功请求的 P50/P95 延迟、有效 tok/s、TTFT、缓存命中 (V6.10)' },
+    { page: '用量', label: '请求日志', desc: '按状态/模型/用户筛选 + 分页; 行点开「详情」抽屉看转录 (转录保留 72h)' },
+    { page: '渠道', label: '待补价模型', desc: '自动同步进来的新模型: canonical 与 raw 键均无价行 (仅提示, 需人工配价)' },
+    { page: '渠道', label: '渠道 + 价格 / Model Registry + Groups', desc: '配置类数据, 仅进页加载一次; 改价/改组后路由缓存自动刷新' },
+    { page: '情报', label: '优惠情报', desc: '各厂商活动; 默认只显示可信条目 (低置信度 flagged 已过滤); 同 (provider,title) 7 天去重' },
+    { page: '情报', label: '周报', desc: '每周一 09:00 生成 + 飞书推送; 本周总览 / 反馈分排行 / 趋势对比 / 异常告警 / 情报健康 / 分组建议' },
+    { page: '运维', label: '系统总览', desc: '单端点 /api/ops/status: 调度器 / 外部 systemd timer (只读) / 备份+COS / 周报推送状态 / 配置 runtime override / 待处理计数 / 不可路由摘要' },
+    { page: '运维', label: '调度任务明细', desc: '健康三态: healthy (<1 天) / warning (1–3 天) / stale (>3 天) / unknown (从未成功); 排序 失败中 > 过期 > 注意 > 从未成功 > 健康; 周期感知 (长间隔任务不算 warning)' },
+    { page: '运维', label: '发现但不可路由', desc: '三态: A 缺价行且在活跃组 (优先处理) / B 缺价行不在任何组 / C 仅 raw 键价行 (fuzzy 可路由但进不了组路由候选); 非聊天类只计数不列' },
+    { page: '运维', label: '待处理', desc: '余额不足 / Key 失效 / 模型不支持 / 自动冷却中 / 人工禁用 / 配额桶隔离 (needs_human 聚合, 排除自愈型瞬时冷却)' },
+    { page: '运维', label: '24h 瞬时冷却记录', desc: 'badge 观察到的瞬时冷却流水, 时间为本地时间; 冷却 15~60s 自愈属正常' },
+    { page: '运维', label: '待审建议 (五源)', desc: 'model / group (两步: 批准 → 一键应用已批准); price / promotion / capability (批准即生效); 顶栏 badge 同源' },
+    { page: '运维', label: '账号管理 / Key 管理 / 采集源管理', desc: '配置类数据, 进页加载; 账号限额预警并入账号管理卡' },
+    { page: '评测', label: '使用数据回流修正', desc: 'P3 用量证据 → 组/tier 调整建议 (与建议中心同一审批流), 每周一 09:10 自动跑' },
+    { page: '评测', label: '边界 Agent 评测', desc: '仅 T0/T1 且有订阅/免费渠道的模型; 单回合交付 + 沙箱确定性判定 × 3 采样, 按需手动触发' },
 ];
 
 // 指标口径速查卡 (运维页, once 渲染 — 口径是静态内容)
 function renderMetricDefs() {
     const el = document.getElementById('metric-defs-list');
     if (!el) return;
-    let html = '';
-    for (const [key, def] of Object.entries(METRIC_DEFS)) {
-        html += '<div style="display:flex;gap:8px;padding:3px 0;font-size:12px;">'
-            + '<span class="text-mono" style="min-width:110px;color:var(--text-secondary);">' + esc(def.label) + '</span>'
-            + '<span style="color:var(--text-muted);">' + esc(def.desc) + '</span></div>';
-    }
-    html += '<div style="border-top:1px solid var(--border-muted);margin:8px 0 4px;"></div>';
-    for (const def of CARD_DEFS) {
-        html += '<div style="display:flex;gap:8px;padding:3px 0;font-size:12px;">'
-            + '<span class="text-mono" style="min-width:110px;color:var(--text-secondary);">' + esc(def.label) + '</span>'
-            + '<span style="color:var(--text-muted);">' + esc(def.desc) + '</span></div>';
+    const row = (label, desc) => '<div style="display:flex;gap:8px;padding:3px 0;font-size:12px;">'
+        + '<span class="text-mono" style="min-width:130px;color:var(--text-secondary);">' + esc(label) + '</span>'
+        + '<span style="color:var(--text-muted);">' + esc(desc) + '</span></div>';
+    const head = (text) => '<div style="font-weight:600;font-size:12px;color:var(--text-primary);margin:10px 0 4px;">' + esc(text) + '</div>';
+    let html = head('指标 (表头悬停同源)');
+    for (const def of Object.values(METRIC_DEFS)) html += row(def.label, def.desc);
+    const pages = [];
+    for (const def of CARD_DEFS) if (!pages.includes(def.page)) pages.push(def.page);
+    for (const page of pages) {
+        html += head('卡片 · ' + page);
+        for (const def of CARD_DEFS.filter(d => d.page === page)) html += row(def.label, def.desc);
     }
     el.innerHTML = html;
 }
@@ -2366,6 +2342,15 @@ async function loadJobsHealth() {
             if (stale.length) parts.push('<span class="text-danger">过期 ' + stale.length + '</span>');
             if (unknown) parts.push('<span class="text-muted">从未成功 ' + unknown + '</span>');
             summary.innerHTML = parts.length ? parts.join(' · ') : '—';
+        }
+        // 合并进系统总览卡后的折叠标题摘要 (健康 / 注意 / 过期 / 从未成功)
+        const inline = document.getElementById('jobs-health-summary-inline');
+        if (inline) {
+            const ip = ['健康 ' + healthy];
+            if (warning) ip.push('注意 ' + warning);
+            if (stale.length) ip.push('过期 ' + stale.length);
+            if (unknown) ip.push('从未成功 ' + unknown);
+            inline.textContent = '· ' + ip.join(' · ');
         }
 
         // --- 全量任务表 (优先级: 失败中 > 过期 > 注意 > 从未成功 > 健康) ---
@@ -3615,8 +3600,8 @@ const PAGE_ROUTES = {
     // 注意: 情报页已无审批卡 (C2 2027-01-01 起待审类统一并入运维页「待审建议」五源卡);
     // 运维页 loadSuggestionsList 在轮询里, 批准/拒绝后立即重拉.
     channels: { title: '渠道', ms: 30000, loaders: [loadChannelsCard], once: [loadUnpricedCard, loadPricesCard, loadRegistryModelsCard, loadRegistryGroupsCard] },
-    intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
-    ops:      { title: '运维', ms: 60000, loaders: [loadOpsOverview, loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard], once: [loadUserKeys, loadSources, renderMetricDefs] },
+    intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard], once: [loadReportsList, loadWeeklyReportLatest] },
+    ops:      { title: '运维', ms: 60000, loaders: [loadOpsOverview, loadUnroutableCard, loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测页 = P3 用量回流 + Agent 边界评测 (静态题库评测已下线 V6.24)。
     // 2026-12-18: 改为按需刷新 — 进页/切回拉一次, 不再 20s 常驻轮询 (数据只在
     // 手动触发后台任务或周级调度时变); 有任务在跑时由 scheduleEvalPoll 5s 跟进度。
@@ -3903,7 +3888,6 @@ document.addEventListener('keydown', (e) => {
 // 调度器健康 / 外部 systemd timer (只读) / 备份 / 周报 / 待处理计数 / 观察 (不可路由)
 async function loadOpsOverview() {
     const body = document.getElementById('ops-overview-body');
-    const badge = document.getElementById('ops-overview-badge');
     if (!body) return;
     try {
         const resp = await authFetch('/dashboard/api/ops/status');
@@ -3932,7 +3916,6 @@ async function loadOpsOverview() {
         if (counts.cooldown) chips.push('<span class="badge badge-warn">冷却中 ' + counts.cooldown + '</span>');
         let html = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">'
             + chips.join('') + '</div>';
-        if (badge) badge.textContent = d.version || '—';
 
         html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">外部定时器 (systemd · 只读)</div>';
         html += '<table class="data-table" style="width:100%;font-size:12px;"><thead><tr>'

@@ -1333,3 +1333,88 @@ details.accounts-form-details[open] > summary::before {
     border: 1px solid var(--color-danger);
 }
 .btn-disable:hover { background: rgba(248, 81, 73, 0.25); }
+
+/* ============ 周报 (markdown 渲染; 2027-01-01 美化) ============ */
+.report-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    flex-wrap: wrap;
+    margin-bottom: var(--space-sm);
+}
+#weekly-report-content {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--text-primary);
+    max-width: 980px;
+}
+#weekly-report-content h1 {
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 4px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-default);
+}
+#weekly-report-content h2 {
+    font-size: 14px;
+    font-weight: 600;
+    margin: 18px 0 8px;
+    padding-left: 8px;
+    border-left: 3px solid var(--color-info);
+    color: var(--text-primary);
+}
+#weekly-report-content h3 { font-size: 13px; margin: 12px 0 6px; color: var(--text-secondary); }
+#weekly-report-content p { margin: 6px 0; }
+#weekly-report-content ul, #weekly-report-content ol { margin: 6px 0; padding-left: 22px; }
+#weekly-report-content li { margin: 2px 0; }
+#weekly-report-content li::marker { color: var(--text-muted); }
+#weekly-report-content em { color: var(--text-muted); font-style: normal; font-size: 12px; }
+#weekly-report-content strong { color: var(--text-primary); font-weight: 600; }
+#weekly-report-content a { color: var(--text-link); text-decoration: none; }
+#weekly-report-content a:hover { text-decoration: underline; }
+#weekly-report-content code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-muted);
+    border-radius: 3px;
+    padding: 0 4px;
+}
+#weekly-report-content blockquote {
+    margin: 8px 0;
+    padding: 4px 10px;
+    border-left: 3px solid var(--border-default);
+    color: var(--text-secondary);
+    background: var(--bg-elevated);
+    border-radius: 0 4px 4px 0;
+}
+#weekly-report-content hr { border: none; border-top: 1px solid var(--border-muted); margin: 16px 0; }
+#weekly-report-content table {
+    margin: 8px 0 12px;
+    font-size: 12px;
+    border: 1px solid var(--border-muted);
+    border-radius: 6px;
+    border-collapse: separate;
+    border-spacing: 0;
+    overflow: hidden;
+}
+#weekly-report-content table th {
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border-default);
+    white-space: nowrap;
+}
+#weekly-report-content table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border-muted);
+    vertical-align: top;
+}
+#weekly-report-content table tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.015); }
+#weekly-report-content table tbody tr:last-child td { border-bottom: none; }
+#weekly-report-content table tbody tr:hover td { background: var(--bg-hover); }
+#weekly-report-content pre.report-md { white-space: pre-wrap; }

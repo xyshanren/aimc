@@ -260,3 +260,23 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
 - 本次收尾：运维总览卡新增「配置 (runtime override)」区块（DB 覆盖键数 / 未知键漂移红色提示 / 键名列表，不回显值）；
   `dashboard.md` 系统总览描述同步。
 - **C 序列（C1 拆分 / C2 待审源统一 / C3 渠道怪癖注册表 / C4 配置收敛 / C5 观察收尾）全部完成。**
+
+### 7.7 看板 UI 收尾（2027-01-01 用户反馈轮）
+
+- 情报页：撤「待审项」提示卡（纯跳转无信息量，顶栏 badge 已覆盖）；「发现但不可路由」整卡迁运维页
+  （路由健康问题不是情报内容）——数据改走新端点 `GET /api/ops/unroutable`（服务端三态明细，
+  与 `/api/ops/status.unroutable` 同源），删除前端 3 端点合成与 `NON_CHAT_KW_JS` / `isChatModelId` /
+  `_priceKeyTails`（非聊天过滤收归 `gateway/group_rules.is_chat_model`）；周报 markdown 加排版 CSS
+  （标题/表格/引用/代码/斑马纹）。
+- 运维页：系统总览标题去掉版本 badge（commit 短 hash 仍留在 API `version` 字段）；
+  「调度任务健康」卡合并进系统总览（折叠 `<details>`「调度任务明细」：环图 + 三态摘要 + 41 任务列表，
+  标题行内联显示 健康/注意/过期/从未成功 计数）；新增「发现但不可路由」卡。
+- 优惠审查批准去向：批准 → `promotions` 表 → 情报页「优惠情报」可见；但同 URL 24h 内 / 7 天内相似
+  （≥0.50）会被 `_save_promotion` 去重跳过（只标 `approved` 不新增行）。生产 pending #15
+  （sensenova token-plan，conf 0.35，内容为「套餐加载中」无价格）属此列且无信息量 → 建议拒绝；
+  待审建议卡上补一行批准去向提示。
+- 指标口径速查：补 `reasoning`（思考 token，此前 `mdTitle('reasoning')` 无定义）；`CARD_DEFS` 改为
+  按页面分组并更新到当前 26 张卡片口径（含 系统总览 / 调度任务明细 / 发现但不可路由 / 待审建议五源 /
+  评测两卡 等）；速查卡按「指标 / 卡片 · 页面」分组渲染。
+- 测试：`tests/test_dashboard_ui_layout.py` 7 项；`tests/test_ops_entry.py` 补 `_unroutable_buckets` /
+  `ops_unroutable` 断言。

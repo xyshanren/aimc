@@ -185,6 +185,20 @@ def test_unroutable_and_pending_counts(sync_db):
     assert "dep" not in unr["b_other"]
     assert "qwen3-embedding-0.6b" not in unr["b_other"]
 
+    # 2027-01-01: 三态明细 (模型/tier/状态/在组) — /api/ops/unroutable 与 summary 同源
+    det = ops._unroutable_buckets()
+    assert [x["model_id"] for x in det["a_in_group"]] == ["in-group"]
+    assert det["a_in_group"][0]["in_group"] is True
+    assert det["a_in_group"][0]["tier"] == "T2"
+    assert det["b_other"][0] == {
+        "model_id": "other", "tier": "T2", "status": "active", "in_group": False,
+    }
+    assert det["c_raw_only"][0]["model_id"] == "qwen3-8b"
+    assert det["non_chat"] == 1
+    assert det["count"] == 3
+    ep = asyncio.run(ops.ops_unroutable())
+    assert ep["count"] == 3 and len(ep["c_raw_only"]) == 1
+
     counts = ops._pending_counts()
     assert counts["pending_ai_infer"] == 1
     assert counts["pending_promotions"] == 1

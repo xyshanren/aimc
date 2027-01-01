@@ -250,8 +250,12 @@ def _cos_listing() -> dict:
     }
 
 
-def _unroutable_summary() -> dict:
-    """发现但不可路由 (服务端算好, 与情报页前端卡同口径 — app.js loadUnroutableModels)"""
+def _unroutable_buckets() -> dict:
+    """发现但不可路由 — 三态分桶明细 (单一事实源; /api/ops/unroutable + summary 都基于它)
+
+    A 缺价行且在活跃组 (优先处理) / B 缺价行不在任何组 / C 仅 raw 键价行 (fuzzy 可路由但
+    进不了组路由候选); 非聊天类 (向量/重排/生图等) 只计数不列。
+    """
     from sqlalchemy.orm import Session as _SyncSession
 
     from gateway.group_rules import is_chat_model
@@ -270,26 +274,49 @@ def _unroutable_summary() -> dict:
                 low = key.lower()
                 canonical.add(low)
                 raw_tails.add(low.split("/")[-1])
-    a: list[str] = []
-    b: list[str] = []
-    c: list[str] = []
+
+    def _item(m) -> dict:
+        return {
+            "model_id": m.model_id,
+            "tier": m.tier,
+            "status": m.status,
+            "in_group": m.model_id in members,
+        }
+
+    a: list[dict] = []
+    b: list[dict] = []
+    c: list[dict] = []
+    non_chat = 0
     for m in regs:
         if (m.status or "active") == "deprecated":
             continue
         if not is_chat_model(m.model_id):
+            non_chat += 1
             continue
         low = m.model_id.lower()
         if low in canonical:
             continue
         if low in raw_tails:
-            c.append(m.model_id)
+            c.append(_item(m))
             continue
-        (a if m.model_id in members else b).append(m.model_id)
+        (a if m.model_id in members else b).append(_item(m))
     return {
         "a_in_group": a,
         "b_other": b,
         "c_raw_only": c,
+        "non_chat": non_chat,
         "count": len(a) + len(b) + len(c),
+    }
+
+
+def _unroutable_summary() -> dict:
+    """发现但不可路由 — 名称摘要 (ops/status 用; 与 _unroutable_buckets 同源)"""
+    b = _unroutable_buckets()
+    return {
+        "a_in_group": [x["model_id"] for x in b["a_in_group"]],
+        "b_other": [x["model_id"] for x in b["b_other"]],
+        "c_raw_only": [x["model_id"] for x in b["c_raw_only"]],
+        "count": b["count"],
     }
 
 
@@ -408,6 +435,16 @@ async def ops_jobs():
 async def ops_backups():
     """本地备份 + COS 列表 + 心跳 (COS 列表 best-effort, 失败不影响本地部分)"""
     return {"local": _backups_local(), "cos": _cos_listing()}
+
+
+@router.get("/api/ops/unroutable")
+async def ops_unroutable():
+    """发现但不可路由 — 三态分桶明细 (模型/tier/状态/在组), 运维页路由健康视图
+
+    替代旧前端 3 端点客户端合成 (registry/models + prices + registry/groups), 与
+    /api/ops/status.unroutable 摘要同源 (_unroutable_buckets)。
+    """
+    return _unroutable_buckets()
 
 
 @router.post("/api/ops/jobs/{job_id}/run")
