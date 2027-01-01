@@ -371,6 +371,10 @@ gateway 只在「告警」(alerter) 与「时间衰减」(recency) 两处依赖 
 
 ## 5. 配置系统 (`config.py`)
 
+生效优先级（高 → 低）：`settings_runtime[key]`(DB) > 环境变量 > `.env` > 代码默认值。
+`Settings` 内部：环境变量 > `.env` > 默认值，统一前缀 `AIMC_`；只有
+`db/settings_registry.py` 登记的键会被 DB 覆盖（详见 [config-precedence.md](config-precedence.md)）。
+
 ```python
 class Settings(BaseSettings):
     # 优先级: 环境变量 > .env > 默认值; 统一前缀 AIMC_

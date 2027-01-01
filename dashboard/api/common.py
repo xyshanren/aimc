@@ -43,15 +43,11 @@ REPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "reports"
 _TRANSCRIPT_CLIP = 256 * 1024
 
 
-ALLOWED_RUNTIME_KEYS = {
-    "alert_channel",
-    "bark_key",
-    "bark_server",
-    "serverchan_key",
-    "feishu_webhook_url",
-    "price_alert_threshold",  # Phase 4 E2: 价格波动告警阈值 (百分比字符串)
-    "router_score_weights",   # P0-7: router score 5 维权重 (JSON)
-}
+# C4 (2027-01-01): 运行时键注册表单一事实源 (db/settings_registry.py)
+# dashboard 可写的 runtime override 键 = 注册表里 writable=True 的键
+from db.settings_registry import WRITABLE_RUNTIME_KEYS  # noqa: E402
+
+ALLOWED_RUNTIME_KEYS = set(WRITABLE_RUNTIME_KEYS)
 
 
 _LOGIN_FAILS: dict[str, list[float]] = {}

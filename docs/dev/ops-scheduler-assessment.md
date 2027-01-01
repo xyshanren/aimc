@@ -231,4 +231,32 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
   新增 `GET /api/channel-quirks` 目录端点。
 - 测试：`tests/test_channel_quirks.py` 9 项；更新 `test_v6x_tool_history_sanitize` /
   `test_v6x_message_reasoning_sanitize` 的源码挂点断言（改为断言 proxy 调注册表 + 表内顺序）。
-- 下一步：C4 配置收敛（`Settings(.env) > settings_runtime(DB) > 默认` 优先级文档化 + 周期配置核对）。
+
+### 7.5 Phase C4（2027-01-01 同日）：配置收敛
+
+- 优先级核实（以代码为准，非评估稿原措辞）：**`settings_runtime[DB] > 环境变量 > .env > 代码默认值`**
+  （消费方读 runtime override 优先、缺失回落 `Settings`；`Settings` 内部 env > .env > 默认）。
+- `db/settings_registry.py`（新）：`RUNTIME_KEYS` 11 键登记表（label / default / consumer /
+  writable）；`WRITABLE_RUNTIME_KEYS`（7 键）成为 `dashboard/api/common.py::ALLOWED_RUNTIME_KEYS`
+  单一事实源；`unknown_keys()` / `precedence()` helper。
+- `dashboard/ops.py`：`/api/ops/status` 新增 `config` 块（precedence / runtime_keys / overrides
+  只回显 value_len / unknown_keys 漂移）。
+- 调度周期核对：核心 15 job 由 `job_registry.core_specs()` 声明（`route_refresh_interval` /
+  `health_probe_interval` 走 Settings，其余 spec 内 cron/interval）；采集 batch 走 DB
+  `intel_sources.poll_interval`（回落 `DEFAULT_POLL_INTERVALS`）；3 个 systemd timer 走 unit 文件
+  （只读）。均已文档化。
+- 文档：新增 `docs/dev/config-precedence.md`（优先级 / runtime 键表 / 代码常量 / 调度周期来源表）；
+  `architecture.md §5`、`api.md`（ops/status config 块）同步。
+- 测试：`tests/test_settings_registry.py` 5 项。
+- 下一步：C5 观察卡归入运维总览（大部分已随 A 完成：unroutable 已进 ops/status、自动入组观察卡已撤；
+  收尾确认情报/评测页跳转与文档）。
+
+### 7.6 Phase C5（2027-01-01 同日）：观察卡归入运维总览（收尾）
+
+- 大部分已随 A/C2 完成：
+  - 「发现但不可路由」→ `/api/ops/status.unroutable` + 运维总览卡（情报页原卡保留为下钻视图）；
+  - 「自动入组观察」卡已撤（端点 `/api/ops/auto-join-metrics` 保留，总览 `counts.pending_ai_infer` 留数字）；
+  - 「使用数据回流修正」已进统一建议中心（C2 五源 model 源 `origin=usage_feedback`），评测页保留「生成建议」按钮。
+- 本次收尾：运维总览卡新增「配置 (runtime override)」区块（DB 覆盖键数 / 未知键漂移红色提示 / 键名列表，不回显值）；
+  `dashboard.md` 系统总览描述同步。
+- **C 序列（C1 拆分 / C2 待审源统一 / C3 渠道怪癖注册表 / C4 配置收敛 / C5 观察收尾）全部完成。**

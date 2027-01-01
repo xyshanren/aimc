@@ -3959,6 +3959,19 @@ async function loadOpsOverview() {
         html += '<div style="font-size:12px;">最新: <code>' + esc(weekly.latest || '—') + '</code>'
             + ' (' + esc(weekly.latest_mtime || '—') + ') · ' + pushTxt + '</div>';
 
+        // C4: 运行时配置覆盖 (settings_runtime) — 只显示键名, 不回显值
+        const cfg = d.config || {};
+        const unknownCfg = cfg.unknown_keys || [];
+        html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">配置 (runtime override)</div>';
+        html += '<div style="font-size:12px;">DB 覆盖 <b>' + (cfg.runtime_keys || 0) + '</b> 键'
+            + (unknownCfg.length
+                ? ' · <span class="text-danger">未知键 ' + unknownCfg.length + ': ' + unknownCfg.map(esc).join(', ') + '</span>'
+                : '') + '</div>';
+        if ((cfg.overrides || []).length) {
+            html += '<div class="text-muted" style="font-size:11px;">' + cfg.overrides.map(o =>
+                esc(o.key) + (o.known ? '' : ' (未知)')).join(' · ') + '</div>';
+        }
+
         html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">待处理 / 观察</div>';
         html += '<div style="font-size:12px;">待审建议 ' + (counts.pending_suggestions || 0)
             + ' · 待确认能力变更(ai_infer) ' + (counts.pending_ai_infer || 0)

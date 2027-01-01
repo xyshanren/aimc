@@ -31,6 +31,7 @@ from db.models import (
     PriceChangeSuggestion,
     PriceSnapshot,
     PromotionReviewQueue,
+    SettingsRuntime,
 )
 
 logger = logging.getLogger(__name__)
@@ -320,6 +321,37 @@ def _pending_counts() -> dict:
     }
 
 
+def _config_summary() -> dict:
+    """C4: 运行时配置概览 — settings_runtime 覆盖键 + 未知键漂移 (不回显值)
+
+    优先级: settings_runtime[DB] > 环境变量 > .env > 代码默认值 (db/settings_registry.py)
+    """
+    from sqlalchemy.orm import Session as _SyncSession
+
+    from db.settings_registry import RUNTIME_KEYS, WRITABLE_RUNTIME_KEYS, precedence
+
+    with _SyncSession(sync_engine) as s:
+        rows = s.query(SettingsRuntime).order_by(SettingsRuntime.key).all()
+    overrides = []
+    for r in rows:
+        meta = RUNTIME_KEYS.get(r.key)
+        overrides.append({
+            "key": r.key,
+            "label": meta.label if meta else None,
+            "known": meta is not None,
+            "writable": r.key in WRITABLE_RUNTIME_KEYS,
+            "value_len": len(r.value or ""),
+            "updated_at": _iso(r.updated_at),
+        })
+    unknown = [o["key"] for o in overrides if not o["known"]]
+    return {
+        "precedence": precedence(),
+        "runtime_keys": len(overrides),
+        "overrides": overrides,
+        "unknown_keys": unknown,
+    }
+
+
 @router.get("/api/ops/status")
 async def ops_status():
     """系统总览 — 单端点聚合 (调度器 / 外部 timer 只读 / 备份 / 周报 / 待处理 / 观察)"""
@@ -350,6 +382,7 @@ async def ops_status():
         "weekly_report": _weekly_report_info(),
         "counts": _pending_counts(),
         "unroutable": _unroutable_summary(),
+        "config": _config_summary(),
     }
 
 

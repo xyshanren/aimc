@@ -222,7 +222,10 @@ curl -X POST http://localhost:18080/dashboard/api/suggestions/apply-all \
 health 计数 healthy/warning/stale/unknown）、`timers`（3 个 systemd timer 只读状态：active / last_run /
 next_run）、`backups`（本地最新 + 心跳 `.last_backup_ok`）、`weekly_report`（最新周报 + 推送状态
 `.last_publish.json`）、`counts`（cooldown / needs_human / pending_ai_infer / pending_promotions /
-pending_suggestions）、`unroutable`（发现但不可路由：a_in_group / b_other / c_raw_only）。
+pending_suggestions）、`unroutable`（发现但不可路由：a_in_group / b_other / c_raw_only）、
+`config`（C4：`precedence` 字符串、`runtime_keys` 计数、`overrides` 列表（key / label / known /
+writable / value_len / updated_at，不回显值）、`unknown_keys` 配置漂移；见
+[config-precedence.md](config-precedence.md)）。
 
 ### GET /dashboard/api/ops/jobs
 
