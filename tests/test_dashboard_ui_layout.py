@@ -87,3 +87,18 @@ def test_promotion_approve_hint():
     fn = js[js.index("async function loadSuggestionsList"):]
     fn = fn[:fn.index("\n}\n") + 3]
     assert "promotions 表" in fn and "去重跳过" in fn
+
+
+def test_jobs_health_list_only_attention():
+    """2027-01-01 第二轮: 调度任务明细只列需关注任务, 健康任务折叠"""
+    js = _read("dashboard/static/app.js")
+    fn = js[js.index("async function loadJobsHealth"):]
+    fn = fn[:fn.index("\n}\n") + 3]
+    assert "仅列需关注任务" in fn
+    assert "个健康任务" in fn and "<details" in fn
+    assert "attention" in fn and "healthyJobs" in fn
+    # 系统总览: 账号级待处理 chip 与调度任务健康 chip 分组标注 (需人工 = 账号, 不是 job)
+    ov = js[js.index("async function loadOpsOverview"):]
+    ov = ov[:ov.index("\n}\n") + 3]
+    assert "需人工账号" in ov and "冷却中账号" in ov
+    assert "| 账号:" in ov

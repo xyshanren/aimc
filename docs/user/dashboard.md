@@ -87,7 +87,8 @@ AIMC 自动注入 cache 标记（见 [usage.md §7](usage.md)），无需客户�
 
 **位置**：运维页 › 系统总览卡 › 折叠「调度任务明细」（标题行内联显示 健康/注意/过期/从未成功 计数）
 
-**显示**：每个 apscheduler job 的 `last_success_at` 距今多久
+**显示**：每个 apscheduler job 的 `last_success_at` 距今多久（默认只列需关注任务：失败中 / 过期 / 注意 /
+从未成功；健康任务折叠在「其余 N 个健康任务」里。摘要行的 healthy 计数始终是全量口径）
 
 **健康度颜色**：
 - � healthy：< 1 天

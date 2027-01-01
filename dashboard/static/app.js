@@ -1800,7 +1800,7 @@ const CARD_DEFS = [
     { page: '情报', label: '优惠情报', desc: '各厂商活动; 默认只显示可信条目 (低置信度 flagged 已过滤); 同 (provider,title) 7 天去重' },
     { page: '情报', label: '周报', desc: '每周一 09:00 生成 + 飞书推送; 本周总览 / 反馈分排行 / 趋势对比 / 异常告警 / 情报健康 / 分组建议' },
     { page: '运维', label: '系统总览', desc: '单端点 /api/ops/status: 调度器 / 外部 systemd timer (只读) / 备份+COS / 周报推送状态 / 配置 runtime override / 待处理计数 / 不可路由摘要' },
-    { page: '运维', label: '调度任务明细', desc: '健康三态: healthy (<1 天) / warning (1–3 天) / stale (>3 天) / unknown (从未成功); 排序 失败中 > 过期 > 注意 > 从未成功 > 健康; 周期感知 (长间隔任务不算 warning)' },
+    { page: '运维', label: '调度任务明细', desc: '健康三态: healthy (<1 天) / warning (1–3 天) / stale (>3 天) / unknown (从未成功); 默认只列需关注任务 (失败中 > 过期 > 注意 > 从未成功), 健康任务折叠; 周期感知 (长间隔任务不算 warning)' },
     { page: '运维', label: '发现但不可路由', desc: '三态: A 缺价行且在活跃组 (优先处理) / B 缺价行不在任何组 / C 仅 raw 键价行 (fuzzy 可路由但进不了组路由候选); 非聊天类只计数不列' },
     { page: '运维', label: '待处理', desc: '余额不足 / Key 失效 / 模型不支持 / 自动冷却中 / 人工禁用 / 配额桶隔离 (needs_human 聚合, 排除自愈型瞬时冷却)' },
     { page: '运维', label: '24h 瞬时冷却记录', desc: 'badge 观察到的瞬时冷却流水, 时间为本地时间; 冷却 15~60s 自愈属正常' },
@@ -2379,8 +2379,7 @@ async function loadJobsHealth() {
         };
         const sorted = jobs.slice().sort((a, b) =>
             (_sev(a) - _sev(b)) || (b.last_run_at || '').localeCompare(a.last_run_at || ''));
-        let html = '';
-        for (const j of sorted) {
+        const _row = (j) => {
             const failing = j.last_error_at && (!j.last_success_at || j.last_error_at > j.last_success_at);
             const dot = '<span class="status-dot-small" style="background:' + _dotColor(j) + ';"></span>';
             // 调度体真实耗时 (now - scheduled_run_time, 含排队) 正常 ms~分钟级;
@@ -2389,23 +2388,41 @@ async function loadJobsHealth() {
                 ? (j.last_duration_ms >= 1000 ? (j.last_duration_ms / 1000).toFixed(1) + 's' : j.last_duration_ms + 'ms')
                 : '—';
             const successAgo = j.last_success_ago || '从未成功';
-            html += '<div class="pr-card">';
-            html += '<div class="pr-row">';
-            html += dot;
-            html += '<strong>' + esc(j.job_id) + '</strong>' + _healthTag(j);
-            html += '<span style="margin-left:auto;font-size:11px;color:var(--text-muted);">' + esc((j.last_run_at || '').replace('T', ' ').slice(0, 19)) + '</span>';
-            html += '</div>';
-            html += '<div style="font-size:11px;margin-top:4px;color:var(--text-secondary);">';
-            html += '成功 ' + j.total_successes + ' / 失败 ' + j.total_failures
+            let h = '<div class="pr-card">';
+            h += '<div class="pr-row">';
+            h += dot;
+            h += '<strong>' + esc(j.job_id) + '</strong>' + _healthTag(j);
+            h += '<span style="margin-left:auto;font-size:11px;color:var(--text-muted);">' + esc((j.last_run_at || '').replace('T', ' ').slice(0, 19)) + '</span>';
+            h += '</div>';
+            h += '<div style="font-size:11px;margin-top:4px;color:var(--text-secondary);">';
+            h += '成功 ' + j.total_successes + ' / 失败 ' + j.total_failures
                 + ' · 耗时 ' + dur
                 + ' · <span title="最近一次成功产出距今 (数据新鲜度口径)">产出 ' + esc(successAgo) + '</span>';
             if (failing && j.last_error_msg) {
-                html += '<div style="color:var(--color-danger);margin-top:2px;">'
+                h += '<div style="color:var(--color-danger);margin-top:2px;">'
                     + esc(j.last_error_msg.length > 160 ? j.last_error_msg.slice(0, 160) + '…' : j.last_error_msg)
                     + '</div>';
             }
-            html += '</div>';
-            html += '</div>';
+            h += '</div>';
+            h += '</div>';
+            return h;
+        };
+        // 2027-01-01: 列表只列需关注任务 (失败中 / 过期 / 注意 / 从未成功),
+        // 健康任务默认折叠 — 40+ 条健康行纯噪音, 摘要里已有 healthy 计数。
+        const attention = sorted.filter(j => _sev(j) < 4);
+        const healthyJobs = sorted.filter(j => _sev(j) === 4);
+        let html = '';
+        if (attention.length) {
+            html += '<div class="text-muted" style="font-size:11px;margin-bottom:4px;">仅列需关注任务 (' + attention.length + ' 个): 失败中 / 过期 / 注意 / 从未成功</div>';
+            html += attention.map(_row).join('');
+        } else {
+            html += '<div class="text-success" style="font-size:12px;padding:4px 0;">✓ 当前无失败 / 过期 / 注意 / 从未成功的任务</div>';
+        }
+        if (healthyJobs.length) {
+            html += '<details class="jobs-healthy-details" style="margin-top:4px;">'
+                + '<summary style="cursor:pointer;font-size:11px;color:var(--text-muted);">其余 ' + healthyJobs.length + ' 个健康任务 (点开查看)</summary>'
+                + '<div style="margin-top:4px;">' + healthyJobs.map(_row).join('') + '</div>'
+                + '</details>';
         }
         container.innerHTML = html;
     } catch (e) {
@@ -3912,10 +3929,17 @@ async function loadOpsOverview() {
         if (h.warning) chips.push('<span class="badge badge-warn">warning ' + h.warning + '</span>');
         if (h.stale) chips.push('<span class="badge badge-danger">stale ' + h.stale + '</span>');
         if (h.unknown) chips.push('<span class="badge">unknown ' + h.unknown + '</span>');
-        if (counts.needs_human) chips.push('<span class="badge badge-danger">需人工 ' + counts.needs_human + '</span>');
-        if (counts.cooldown) chips.push('<span class="badge badge-warn">冷却中 ' + counts.cooldown + '</span>');
+        // 账号级待处理 (cooldown 状态机) 与上方调度任务健康不是同一口径 — 分组加标签避免误读
+        const acctChips = [];
+        if (counts.needs_human) acctChips.push('<span class="badge badge-danger" title="账号级需人工干预: 余额不足 / Key 失效 / 模型不支持 (不含人工禁用), 详见下方「待处理」卡">需人工账号 ' + counts.needs_human + '</span>');
+        if (counts.cooldown) acctChips.push('<span class="badge badge-warn" title="自愈冷却中的账号数 (非人工干预)">冷却中账号 ' + counts.cooldown + '</span>');
         let html = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">'
-            + chips.join('') + '</div>';
+            + chips.join('')
+            + (acctChips.length
+                ? '<span style="color:var(--text-muted);font-size:11px;line-height:22px;margin-left:6px;">| 账号:</span>'
+                    + acctChips.join('')
+                : '')
+            + '</div>';
 
         html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">外部定时器 (systemd · 只读)</div>';
         html += '<table class="data-table" style="width:100%;font-size:12px;"><thead><tr>'

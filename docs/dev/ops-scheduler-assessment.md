@@ -280,3 +280,14 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
   评测两卡 等）；速查卡按「指标 / 卡片 · 页面」分组渲染。
 - 测试：`tests/test_dashboard_ui_layout.py` 7 项；`tests/test_ops_entry.py` 补 `_unroutable_buckets` /
   `ops_unroutable` 断言。
+
+### 7.8 看板 UI 收尾第二轮（2027-01-01 用户反馈：需人工 chip + 任务明细降噪）
+
+- 「需人工 1」口径澄清：它不是调度任务（job 健康只有 healthy/warning/stale/unknown 四态，
+  `job 41 = healthy 40 + warning 1` 已闭合），而是 `cooldown_manager.snapshot()` 中
+  `needs_human=True` 且未 manual_disabled 的**账号数**（余额不足 / Key 失效 / 模型不支持，
+  详见下方「待处理」卡）。前端 chip 改名「需人工账号 N」+ tooltip，并加 `| 账号:` 分组标签
+  与调度任务健康 chip 分开；「冷却中」同理改「冷却中账号 N」。
+- 「调度任务明细」降噪：列表只列需关注任务（失败中 / 过期 / 注意 / 从未成功），健康任务折叠进
+  `<details>`「其余 N 个健康任务」；无异常时显示 ✓ 一行。摘要环图 / 内联计数保持全量口径。
+- 文档：`dashboard.md §3` 同步；测试 `tests/test_dashboard_ui_layout.py` 补第 8 项。
