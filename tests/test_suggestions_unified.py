@@ -200,3 +200,188 @@ def test_reject_unified(db_session):
             await reject_unified(db_session, "price", 999999, "tester")
 
     asyncio.run(_run())
+
+
+# ============================================================
+# C2 (2027-01-01): promotion / capability 两源并入统一建议中心
+# ============================================================
+
+async def _seed_review_sources(session):
+    """promotion_review_queue 3 行 (pending/approved/rejected) + model_capabilities_log 4 行"""
+    from db.models import PromotionReviewQueue, ModelCapabilitiesLog
+
+    promo_raw = json.dumps({
+        "is_promotion": True, "confidence": 0.45, "title": "unit promo",
+        "provider": "unit_provider", "summary": "低置信度活动",
+        "url": "https://u.example/promo", "source_type": "web_page",
+    }, ensure_ascii=False)
+    session.add(PromotionReviewQueue(
+        provider="unit_provider", title="unit promo", summary="低置信度活动",
+        url="https://u.example/promo", confidence=0.45, raw_data=promo_raw,
+        approved=0,
+    ))
+    session.add(PromotionReviewQueue(
+        provider="unit_provider", title="old approved", summary="x",
+        url="https://u.example/p2", confidence=0.5, raw_data=promo_raw,
+        approved=1, action="approved",
+    ))
+    session.add(PromotionReviewQueue(
+        provider="unit_provider", title="old rejected", summary="y",
+        url="https://u.example/p3", confidence=0.5, raw_data=promo_raw,
+        approved=1, action="rejected",
+    ))
+    session.add(ModelCapabilitiesLog(
+        model_id="unit-model-c", field_changed="tier", old_value="T2", new_value="T1",
+        source="ai_infer", confidence=0.75, approved=0, provider="unit_provider",
+    ))
+    session.add(ModelCapabilitiesLog(
+        model_id="unit-model-d", field_changed="metadata", old_value=None,
+        new_value='{"k": "v"}', source="ai_infer", confidence=0.5, approved=0,
+    ))
+    session.add(ModelCapabilitiesLog(
+        model_id="unit-model-e", field_changed="tier", old_value="T2", new_value="T1",
+        source="ai_infer", confidence=0.6, approved=-1,
+    ))
+    # manual 来源不进入待审 (自动 approved=1), 不应出现在统一列表
+    session.add(ModelCapabilitiesLog(
+        model_id="unit-model-f", field_changed="tier", old_value="T2", new_value="T1",
+        source="manual", confidence=None, approved=1,
+    ))
+    await session.commit()
+
+
+def test_list_unified_promotion_and_capability(db_session):
+    from dashboard.suggestions_unified import list_unified
+
+    async def _run():
+        await _seed(db_session)
+        await _seed_review_sources(db_session)
+        return await list_unified(db_session, status="pending", source="all")
+
+    items = asyncio.run(_run())
+    by_source = {}
+    for it in items:
+        by_source.setdefault(it["source"], []).append(it)
+    assert set(by_source) == {"model", "group", "price", "promotion", "capability"}
+    assert len(by_source["promotion"]) == 1
+    promo = by_source["promotion"][0]
+    assert promo["title"] == "unit promo"
+    assert promo["detail"] == "低置信度活动"
+    assert promo["url"] == "https://u.example/promo"
+    assert promo["origin"] == "unit_provider"
+    assert promo["apply_mode"] == "approve_applies_now"
+    assert promo["status"] == "pending"
+    assert len(by_source["capability"]) == 2
+    cap_tier = next(c for c in by_source["capability"] if c["change_type"] == "tier")
+    assert cap_tier["target"] == "unit-model-c"
+    assert "T2 → T1" in cap_tier["detail"]
+    assert cap_tier["origin"] == "ai_infer"
+    assert cap_tier["apply_mode"] == "approve_applies_now"
+    # manual 来源 (approved=1) 不混入 pending
+    assert all(c["target"] != "unit-model-f" for c in by_source["capability"])
+
+    async def _filtered():
+        rej = await list_unified(db_session, status="rejected", source="all")
+        appr = await list_unified(db_session, status="approved", source="all")
+        only_cap = await list_unified(db_session, status="pending", source="capability")
+        only_promo = await list_unified(db_session, status="pending", source="promotion")
+        return rej, appr, only_cap, only_promo
+
+    rej, appr, only_cap, only_promo = asyncio.run(_filtered())
+    assert {i["source"] for i in rej} == {"promotion", "capability"}
+    assert {i["target"] for i in rej if i["source"] == "capability"} == {"unit-model-e"}
+    assert [i["title"] for i in appr if i["source"] == "promotion"] == ["old approved"]
+    assert len(only_cap) == 2 and len(only_promo) == 1
+
+
+def test_approve_unified_promotion_and_capability(db_session, monkeypatch):
+    from dashboard.suggestions_unified import list_unified, approve_unified
+    from db.models import PromotionReviewQueue, ModelCapabilitiesLog
+
+    saved = {"calls": 0}
+
+    async def _fake_save(result, source):
+        saved["calls"] += 1
+        saved["title"] = result.title
+
+    monkeypatch.setattr("intelligence.healer._save_promotion", _fake_save)
+    # 避免测试环境刷新全局路由缓存
+    import gateway.router as gw_router
+
+    async def _noop_refresh(*a, **k):
+        return None
+
+    monkeypatch.setattr(gw_router.route_engine, "refresh_cache", _noop_refresh)
+
+    async def _run():
+        await _seed(db_session)
+        await _seed_review_sources(db_session)
+        items = await list_unified(db_session, status="pending", source="all")
+        promo = next(i for i in items if i["source"] == "promotion")
+        cap_tier = next(i for i in items
+                        if i["source"] == "capability" and i["change_type"] == "tier")
+        cap_meta = next(i for i in items
+                        if i["source"] == "capability" and i["change_type"] == "metadata")
+
+        # promotion: 批准 → 入库 (走 _save_promotion) + 队列标记 approved
+        res = await approve_unified(db_session, "promotion", promo["id"], "tester")
+        assert res["status"] == "approved" and res["applied"] is True
+        assert saved["calls"] == 1 and saved["title"] == "unit promo"
+        row = await db_session.get(PromotionReviewQueue, promo["id"])
+        assert row.approved == 1 and row.action == "approved" and row.reviewed_at
+        with pytest.raises(ValueError):
+            await approve_unified(db_session, "promotion", promo["id"], "tester")
+
+        # capability tier: 批准 → approved=1 + applied=True
+        res2 = await approve_unified(db_session, "capability", cap_tier["id"], "tester")
+        assert res2["status"] == "approved" and res2["applied"] is True
+        assert res2["field_changed"] == "tier"
+        log = await db_session.get(ModelCapabilitiesLog, cap_tier["id"])
+        assert log.approved == 1
+        with pytest.raises(ValueError):
+            await approve_unified(db_session, "capability", cap_tier["id"], "tester")
+
+        # capability metadata: 批准 → 仅结案 (applied=False)
+        res3 = await approve_unified(db_session, "capability", cap_meta["id"], "tester")
+        assert res3["status"] == "approved" and res3["applied"] is False
+
+        with pytest.raises(KeyError):
+            await approve_unified(db_session, "promotion", 999999, "tester")
+        with pytest.raises(KeyError):
+            await approve_unified(db_session, "capability", 999999, "tester")
+
+    asyncio.run(_run())
+
+
+def test_reject_unified_promotion_and_capability(db_session):
+    from dashboard.suggestions_unified import list_unified, reject_unified
+    from db.models import PromotionReviewQueue, ModelCapabilitiesLog
+
+    async def _run():
+        await _seed(db_session)
+        await _seed_review_sources(db_session)
+        items = await list_unified(db_session, status="pending", source="all")
+        promo = next(i for i in items if i["source"] == "promotion")
+        cap_tier = next(i for i in items
+                        if i["source"] == "capability" and i["change_type"] == "tier")
+
+        r1 = await reject_unified(db_session, "promotion", promo["id"], "tester", note="不相关")
+        assert r1["status"] == "rejected"
+        row = await db_session.get(PromotionReviewQueue, promo["id"])
+        assert row.approved == 1 and row.action == "rejected" and row.reviewed_at
+        with pytest.raises(ValueError):
+            await reject_unified(db_session, "promotion", promo["id"], "tester")
+
+        r2 = await reject_unified(db_session, "capability", cap_tier["id"], "tester")
+        assert r2["status"] == "rejected"
+        log = await db_session.get(ModelCapabilitiesLog, cap_tier["id"])
+        assert log.approved == -1
+        with pytest.raises(ValueError):
+            await reject_unified(db_session, "capability", cap_tier["id"], "tester")
+
+        with pytest.raises(KeyError):
+            await reject_unified(db_session, "promotion", 999999, "tester")
+        with pytest.raises(KeyError):
+            await reject_unified(db_session, "capability", 999999, "tester")
+
+    asyncio.run(_run())

@@ -109,11 +109,11 @@ async def get_suggestions(
 @router.get("/api/suggestions/unified")
 async def get_unified_suggestions(
     status: str = Query("pending", description="pending / approved / rejected / applied"),
-    source: str = Query("all", description="all / model / group / price"),
+    source: str = Query("all", description="all / model / group / price / promotion / capability"),
     limit: int = Query(200, ge=1, le=500),
     session: AsyncSession = Depends(get_session),
 ):
-    """统一建议列表: model_change_suggestions + group_change_suggestions + price_change_suggestions"""
+    """统一建议列表: model / group / price / promotion / capability 五源归一"""
     from dashboard.suggestions_unified import list_unified
     try:
         items = await list_unified(session, status=status, source=source, limit=limit)
@@ -129,14 +129,20 @@ async def approve_unified_suggestion(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """统一批准: model/group → approved (待「一键应用」); price → 立即写价行 + 刷路由缓存"""
-    from dashboard.suggestions_unified import approve_unified, SOURCE_PRICE
+    """统一批准: model/group → approved (待「一键应用」);
+    price/promotion/capability → 立即生效 (写价行 / 入 promotions / 应用能力变更)
+    """
+    from dashboard.suggestions_unified import (
+        approve_unified, SOURCE_PRICE, PromotionParseError,
+    )
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     reviewed_by = body.get("reviewed_by", "dashboard")
     try:
         res = await approve_unified(session, source, suggestion_id, reviewed_by)
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except PromotionParseError as e:
+        raise HTTPException(status_code=500, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if source == SOURCE_PRICE and res.get("applied"):

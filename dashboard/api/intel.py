@@ -424,48 +424,22 @@ async def approve_promotion_review(
 ):
     """V4.8.4: 批准低置信度优惠 → 从审查队列取出, 入 promotions 表
 
-    流程:
+    流程 (核心逻辑已统一到 dashboard.suggestions_unified, 与 /api/suggestions/unified 同源):
     1. 从 raw_data 反序列化 ParseResult
     2. 调 _save_promotion 入 Promotion 表 (含去重 + sanity check)
     3. 审查记录标记 approved=1, action="approved"
     """
-    review = await crud.get_promotion_review(session, review_id)
-    if not review:
-        raise HTTPException(status_code=404, detail=f"Review {review_id} not found")
-    if review.approved == 1:
-        raise HTTPException(status_code=400, detail="已处理")
-
-    # 从 raw_data 反序列化 ParseResult
-    from schemas.intel import ParseResult
-    from intelligence.healer import _save_promotion
-    from types import SimpleNamespace
-
-    raw = json.loads(review.raw_data) if review.raw_data else {}
-    # 去掉 _save_promotion 内部会添加的 _source_type / _intelligence_kind
-    raw.pop("_source_type", None)
-    raw.pop("_intelligence_kind", None)
-    try:
-        result = ParseResult(**raw)
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"raw_data 反序列化失败: {e}",
-        )
-
-    # 构造轻量 source 对象供 _save_promotion 使用
-    fake_source = SimpleNamespace(
-        provider=review.provider,
-        source_type=raw.get("source_type", "web_page"),
-        url=review.url or "",
+    from dashboard.suggestions_unified import (
+        PromotionParseError, _do_approve_promotion_review,
     )
-
-    # 入 Promotion 表 (内部含 7 天去重 + sanity check + model_sync)
-    await _save_promotion(result, fake_source)
-
-    # 标记审查记录
-    review.approved = 1
-    review.action = "approved"
-    review.reviewed_at = datetime.now()
+    try:
+        review = await _do_approve_promotion_review(session, review_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Review {review_id} not found")
+    except PromotionParseError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="已处理" if "已处理" in str(e) else str(e))
     await session.commit()
 
     logger.info(f"优惠审查批准入库: review_id={review_id} provider={review.provider}")
@@ -485,15 +459,13 @@ async def reject_promotion_review(
 
     审查记录标记 approved=1, action="rejected", 留底供后续审计。
     """
-    review = await crud.get_promotion_review(session, review_id)
-    if not review:
+    from dashboard.suggestions_unified import _do_reject_promotion_review
+    try:
+        review = await _do_reject_promotion_review(session, review_id)
+    except KeyError:
         raise HTTPException(status_code=404, detail=f"Review {review_id} not found")
-    if review.approved == 1:
-        raise HTTPException(status_code=400, detail="已处理")
-
-    review.approved = 1
-    review.action = "rejected"
-    review.reviewed_at = datetime.now()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="已处理" if "已处理" in str(e) else str(e))
     await session.commit()
 
     logger.info(f"优惠审查拒绝: review_id={review_id} provider={review.provider}")

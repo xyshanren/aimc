@@ -229,25 +229,31 @@ pending_suggestions）、`unroutable`（发现但不可路由：a_in_group / b_o
 
 CLI：`python scripts/aimc.py ops status|jobs|backups|run <job_id>`。
 
-### GET /dashboard/api/suggestions/unified（V6.x，2026-12-31）
+### GET /dashboard/api/suggestions/unified（V6.x，2026-12-31；C2 2027-01-01 扩五源）
 
 建议中心多源统合：`model_change_suggestions`（model）+ `group_change_suggestions`（group）+
-`price_change_suggestions`（price）三源归一为一个列表，每条带 `source` / `title` / `detail` /
-`origin`（weekly / intel_auto / model_absence / usage_feedback / crawler…）/ `confidence` /
-`apply_mode`（`approve_then_apply` 或 `approve_applies_now`）。
+`price_change_suggestions`（price）+ `promotion_review_queue`（promotion）+ `model_capabilities_log`
+（capability，仅 `source='ai_infer'`）五源归一为一个列表，每条带 `source` / `title` / `detail` /
+`origin`（weekly / intel_auto / model_absence / usage_feedback / crawler / ai_infer / provider…）/
+`confidence` / `apply_mode`（`approve_then_apply` 或 `approve_applies_now`）。
+`source` 可选 `all`（默认）/ `model` / `group` / `price` / `promotion` / `capability`。
 
 ```bash
 curl 'http://localhost:18080/dashboard/api/suggestions/unified?status=pending&source=all' \
   -H "Authorization: Bearer $AIMC_DASHBOARD_TOKEN"
-# {"count": N, "items": [{"source": "model|group|price", "id": 1, "title": "...", "detail": "...", ...}]}
+# {"count": N, "items": [{"source": "model|group|price|promotion|capability", "id": 1, "title": "...", "detail": "...", ...}]}
 ```
 
 - `POST /dashboard/api/suggestions/unified/{source}/{id}/approve` — model/group → `approved`（待「一键应用」）；
-  **price → 立即写价行 + 刷该渠道路由缓存**（`apply_mode=approve_applies_now`）
-- `POST /dashboard/api/suggestions/unified/{source}/{id}/reject` — 只标记，不动数据
+  **price → 立即写价行 + 刷该渠道路由缓存**；**promotion → 立即入 promotions 表**；
+  **capability → 立即应用（tier/create/status 改库并刷路由缓存，其余仅结案归档）**
+  （三者 `apply_mode=approve_applies_now`）
+- `POST /dashboard/api/suggestions/unified/{source}/{id}/reject` — model/group/price 只标记不动数据；
+  promotion → `approved=1, action=rejected`（不入库留底）；capability → `approved=-1`（不动 registry）
 
-看板「运维 → 建议中心」卡与顶栏 badge 已改读 unified 端点；原 `/api/suggestions` 与
-`/api/price-suggestions` 端点保留（向后兼容）。
+看板「运维 → 待审建议」卡与顶栏 badge 已改读 unified 端点；情报页原「优惠审查 / 待确认能力变更 /
+待确认价行建议」三卡已撤（C2）；原 `/api/suggestions`、`/api/price-suggestions`、`/api/promotion-reviews`、
+`/api/pending-review` 端点保留（向后兼容）。
 
 ### GET /api/settings/router-score-weights
 

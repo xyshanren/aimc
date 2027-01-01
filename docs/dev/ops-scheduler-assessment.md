@@ -196,3 +196,23 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
   同步 `STATIC_DIR` / `REPORTS_DIR` 路径（深一层）。`api/__init__.py` 聚合 prefix `/dashboard`。
 - 文档：`docs/dev/architecture.md` 看板层小节更新。
 - 下一步：C2 待审源统一（`promotion` / `capability` 进 `/api/suggestions/unified`）。
+
+### 7.3 Phase C2（2027-01-01 同日）：待审源统一（五源建议中心）
+
+- `dashboard/suggestions_unified.py`：`SOURCE_PROMOTION` / `SOURCE_CAPABILITY` 两源并入
+  （`ALL_SOURCES` 五源）。`list_unified` 支持 promotion（`promotion_review_queue`，status 映射
+  pending→approved=0 / approved→action='approved' / rejected→action='rejected'）与 capability
+  （`model_capabilities_log` 仅 `source='ai_infer'`，pending→0 / approved→1 / rejected→-1）；
+  两源 `apply_mode=approve_applies_now`。
+  - `approve_unified` / `reject_unified` 支持两源：promotion 批准复用 `_do_approve_promotion_review`
+    （raw_data → ParseResult → `_save_promotion`，与 `/api/promotion-reviews/{id}/approve` 同源，
+    intel 端点改为调同一 helper，不再两份逻辑）；capability 批准调 `crud.approve_capability_change`
+    + commit + `route_engine.refresh_cache()`（返回 `applied`=tier 实际生效）。
+- `dashboard/api/intel.py`：promotion-reviews 两端点改为委托共享 helper（保留 404/400/500 语义）。
+- 看板：`app.js` `loadSuggestionsList` 来源标签加 `优惠审查` / `能力变更`，promotion 条目显示原文链接，
+  「已批准待应用」只数两步式（model/group，避免把立即生效源误算进「一键应用」）；
+  `approveSuggestion` 对三源立即生效给对应提示；情报页撤掉「优惠审查 / 待确认能力变更 / 待确认价行建议」
+  三卡（换为指向运维页的提示卡），删除对应渲染/动作函数（296 行）；端点全部保留。
+- 测试：`tests/test_suggestions_unified.py` 新增 3 项（五源列表 + status 过滤 / 两源批准 + 幂等 /
+  两源拒绝 + 幂等）。
+- 下一步：C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览。

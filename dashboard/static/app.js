@@ -707,233 +707,13 @@ async function loadGroupRouting() {
     } catch (e) { console.warn("group routing failed:", e); }
 }
 
-// Phase 4 E1: 待确认能力变更队列
-const PR_FIELD_LABELS = {
-    'create': '新模型入库',
-    'metadata': '元信息变更',
-    'tier': '档位调整',
-    'status': '状态变更',
-    'display_name': '显示名变更',
-    'context_length': '上下文长度',
-    'modality': '多模态变更',
-};
+// (C2 2027-01-01) 待确认能力变更卡已并入运维页「待审建议」(source=capability),
+// 原 renderPendingReview / approvePendingReview / rejectPendingReview 及 PR_* 常量已删除;
+// 后端 /api/pending-review 端点保留 (向后兼容)。
 
-// 批准后实际会做什么 (与 db/crud.py:approve_capability_change 的 apply 分支一一对应).
-// 只有 tier / create / status 有落库动作, 其余 field 仅结案归档 — 弹窗必须如实说明,
-// 否则用户会以为"批准 = 元信息已生效".
-const PR_APPLY_NOTES = {
-    'tier': 'tier 会写入 ModelRegistry, 并从旧 tier: 组迁移到新组',
-    'create': '仅当已有可用渠道价行时才翻为 active; 无价行则保持 inactive',
-    'status': '会把模型标记为 deprecated 并出组',
-    'display_name': '不会改 ModelRegistry, 仅结案归档 (显示名需在模型管理手动改)',
-    'context_length': '不会改 ModelRegistry, 仅结案归档 (上下文长度需手动改)',
-    'modality': '不会改 ModelRegistry, 仅结案归档 (模态需手动改)',
-    'metadata': '不会改 ModelRegistry, 仅结案归档 (元信息不自动应用)',
-};
-
-async function approvePendingReview(logId, fieldChanged, btn) {
-    const fieldLabel = PR_FIELD_LABELS[fieldChanged] || fieldChanged || '能力变更';
-    const applyNote = PR_APPLY_NOTES[fieldChanged] || '仅结案归档, 不会改动 ModelRegistry';
-    if (!confirm(`确定批准 log #${logId} (${fieldLabel}) ?\n\n${applyNote}`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/pending-review/${logId}/approve`, { method: 'POST' });
-        const data = await resp.json();
-        if (resp.ok) {
-            const card = btn.closest('.pr-card');
-            // V4.8.6: create 批准后, 如果仍无可用渠道, 提示用户
-            if (data.field_changed === 'create' && data.channel_activated === false) {
-                alert(`已批准, 但该模型仍无可用渠道 (status=inactive).\n请先在渠道管理中为该模型配置价格, 下次扫描会自动激活.`);
-            }
-            if (card) card.remove();
-            const summary = document.getElementById('pr-summary');
-            if (summary) {
-                const n = Math.max(0, parseInt(summary.textContent.replace(/\D/g, '') || '0', 10) - 1);
-                summary.textContent = `${n} 条待确认`;
-            }
-        } else {
-            alert('批准失败: ' + (data.detail || resp.statusText));
-        }
-    } catch (e) {
-        alert('网络错误: ' + e.message);
-    }
-}
-
-async function rejectPendingReview(logId, btn) {
-    if (!confirm(`确定拒绝 log #${logId} ? 不会修改 ModelRegistry`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/pending-review/${logId}/reject`, { method: 'POST' });
-        const data = await resp.json();
-        if (resp.ok) {
-            const card = btn.closest('.pr-card');
-            if (card) card.remove();
-            const summary = document.getElementById('pr-summary');
-            if (summary) {
-                const n = Math.max(0, parseInt(summary.textContent.replace(/\D/g, '') || '0', 10) - 1);
-                summary.textContent = `${n} 条待确认`;
-            }
-        } else {
-            alert('拒绝失败: ' + (data.detail || resp.statusText));
-        }
-    } catch (e) {
-        alert('网络错误: ' + e.message);
-    }
-}
-
-function renderPendingReview(container) {
-    try {
-        const data = JSON.parse(container.textContent);
-        const items = data.items || [];
-        if (items.length === 0) {
-            container.innerHTML = '<p class="loading">✓ 当前无待确认能力变更</p>';
-            return;
-        }
-        const FIELD_LABELS = PR_FIELD_LABELS;
-        let html = `<p class="meta">共 <strong id="pr-summary">${esc(data.count)} 条待确认</strong>，按时间倒序</p>`;
-        for (const item of items) {
-            const conf = item.confidence || 0;
-            const confLabel = item.confidence_level || 'low';
-            const confClass = `conf-${confLabel}`;
-            const created = item.created_at ? new Date(item.created_at).toLocaleString('zh-CN') : '?';
-            // V4.8.6: 渠道来源标签 (provider)
-            const providerTag = item.provider
-                ? `<span class="pr-provider" title="采集来源渠道">📡 ${esc(item.provider)}</span>`
-                : '';
-            // new_value 可能是 JSON 串 (field_changed=create/metadata), 格式化展示
-            let newVal = item.new_value ?? '(空)';
-            let oldVal = item.old_value ?? '(空)';
-            // V4.8.6: 解析 new_value JSON, 检测 channel_available 标记
-            let channelWarn = '';
-            // 2026-11-04 (O1): 启发式解析命中现网模型时, 标明"≈ 已匹配 X"
-            let resolvedChip = '';
-            try {
-                if (typeof newVal === 'string' && newVal.startsWith('{')) {
-                    const obj = JSON.parse(newVal);
-                    if (obj.channel_available === false) {
-                        channelWarn = '<span class="pr-warn" title="当前无 active 渠道为该模型配过价格">⚠️ 无可用渠道</span>';
-                    }
-                    if (obj.resolved_model_id) {
-                        const how = obj.resolved_by ? ` (${obj.resolved_by})` : '';
-                        resolvedChip = `<span class="pr-resolved" title="模型名解析${esc(how)}: 批准后本次解析会记为别名, 后续扫描自动命中">≈ 已匹配 ${esc(obj.resolved_model_id)}</span>`;
-                    }
-                    const parts = [];
-                    for (const [k, v] of Object.entries(obj)) {
-                        const vs = Array.isArray(v) ? v.join(', ') : String(v);
-                        parts.push(`<span class="pr-kv"><span class="pr-k">${esc(k)}</span>: <span class="pr-v">${esc(vs)}</span></span>`);
-                    }
-                    newVal = parts.join(' ');
-                }
-                if (typeof oldVal === 'string' && oldVal.startsWith('{')) {
-                    const obj = JSON.parse(oldVal);
-                    const parts = [];
-                    for (const [k, v] of Object.entries(obj)) {
-                        const vs = Array.isArray(v) ? v.join(', ') : String(v);
-                        parts.push(`${esc(k)}: ${esc(vs)}`);
-                    }
-                    oldVal = parts.join(' ');
-                }
-            } catch (_) { /* not JSON, show raw */ }
-            html += `<div class="pr-card">
-                <div class="pr-row">
-                    <code class="pr-model">${esc(item.model_id)}</code>
-                    ${item.display_name ? `<span class="pr-display-name">${esc(item.display_name)}</span>` : ''}
-                    ${providerTag}
-                    ${resolvedChip}
-                    ${channelWarn}
-                    <span class="pr-field" title="${esc(item.field_changed)}">${esc(FIELD_LABELS[item.field_changed] || item.field_changed)}</span>
-                    <span class="pr-old">${oldVal}</span>
-                    <span class="pr-arrow">→</span>
-                    <span class="pr-new">${newVal}</span>
-                    <span class="pr-conf ${confClass}">${esc(conf.toFixed(2))} · ${esc(confLabel)}</span>
-                    <span class="pr-time">${esc(created)}</span>
-                </div>
-                <div class="pr-actions">
-                    <button class="btn-approve" onclick="approvePendingReview(${item.id}, '${esc(item.field_changed)}', this)">批准</button>
-                    <button class="btn-reject" onclick="rejectPendingReview(${item.id}, this)">拒绝</button>
-                </div>
-            </div>`;
-        }
-        container.innerHTML = html;
-    } catch (e) {
-        console.error('renderPendingReview failed:', e);
-        container.innerHTML = '<p class="loading">渲染失败: ' + esc(e.message) + '</p>';
-    }
-}
-
-// ==== 2026-11-04 (P3): 待确认价行建议 ====
-async function approvePriceSuggestion(id, btn) {
-    if (!confirm(`批准价行建议 #${id} ?\n\n会写入 price_snapshots 并立即刷该渠道路由缓存`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/price-suggestions/${id}/approve`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) { alert('批准失败: ' + (data.detail || resp.statusText)); return; }
-        const card = btn.closest('.pr-card');
-        if (card) card.remove();
-        const summary = document.getElementById('ps-summary');
-        if (summary) {
-            const n = Math.max(0, parseInt(summary.textContent.replace(/\D/g, '') || '0', 10) - 1);
-            summary.textContent = `${n} 条待确认`;
-        }
-    } catch (e) { alert('网络错误: ' + e.message); }
-}
-
-async function rejectPriceSuggestion(id, btn) {
-    if (!confirm(`拒绝价行建议 #${id} ? 不会修改任何价行`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/price-suggestions/${id}/reject`, { method: 'POST' });
-        const data = await resp.json();
-        if (!resp.ok) { alert('拒绝失败: ' + (data.detail || resp.statusText)); return; }
-        const card = btn.closest('.pr-card');
-        if (card) card.remove();
-        const summary = document.getElementById('ps-summary');
-        if (summary) {
-            const n = Math.max(0, parseInt(summary.textContent.replace(/\D/g, '') || '0', 10) - 1);
-            summary.textContent = `${n} 条待确认`;
-        }
-    } catch (e) { alert('网络错误: ' + e.message); }
-}
-
-function renderPriceSuggestions(container) {
-    try {
-        const data = JSON.parse(container.textContent);
-        const items = data.items || [];
-        if (items.length === 0) {
-            container.innerHTML = '<p class="loading">✓ 当前无待确认价行建议</p>';
-            return;
-        }
-        const fmtP = (v) => (v === null || v === undefined) ? '—' : String(v);
-        let html = `<p class="meta">共 <strong id="ps-summary">${esc(data.count)} 条待确认</strong>，批准后才写入价格表</p>`;
-        for (const item of items) {
-            const created = item.created_at ? new Date(item.created_at).toLocaleString('zh-CN') : '?';
-            const rawTag = item.raw_model_id
-                ? `<span class="pr-provider" title="上游线名 (proxy 发这个)">↑ ${esc(item.raw_model_id)}</span>`
-                : '';
-            const verTag = item.price_type && item.price_type !== 'normal'
-                ? `<span class="pr-warn">${esc(item.price_type)}</span>` : '';
-            const timeTag = item.time_range && item.time_range !== '全天'
-                ? `<span class="pr-provider">${esc(item.time_range)}</span>` : '';
-            html += `<div class="pr-card">
-                <div class="pr-row">
-                    <span class="pr-provider">${esc(item.channel_name || ('ch#' + item.channel_id))}</span>
-                    <code class="pr-model">${esc(item.model)}</code>
-                    ${rawTag}${verTag}${timeTag}
-                    <span class="pr-field">价格</span>
-                    <span class="pr-old">${fmtP(item.old_input_price)} / ${fmtP(item.old_output_price)}</span>
-                    <span class="pr-arrow">→</span>
-                    <span class="pr-new">${fmtP(item.input_price)} / ${fmtP(item.output_price)}</span>
-                    <span class="pr-time">${esc(created)}</span>
-                </div>
-                <div class="pr-actions">
-                    <button class="btn-approve" onclick="approvePriceSuggestion(${item.id}, this)">批准</button>
-                    <button class="btn-reject" onclick="rejectPriceSuggestion(${item.id}, this)">拒绝</button>
-                </div>
-            </div>`;
-        }
-        container.innerHTML = html;
-    } catch (e) {
-        console.error('renderPriceSuggestions failed:', e);
-        container.innerHTML = '<p class="loading">渲染失败: ' + esc(e.message) + '</p>';
-    }
-}
+// (C2 2027-01-01) 待确认价行建议卡已并入运维页「待审建议」(source=price),
+// 原 renderPriceSuggestions / approvePriceSuggestion / rejectPriceSuggestion 已删除;
+// 后端 /api/price-suggestions 端点保留。
 
 // ==== 2026-11-04 (P4): 发现但不可路由 — 三态分级 v2 ====
 // 口径 (每模型一个桶):
@@ -1058,73 +838,9 @@ async function loadUnroutableModels() {
     }
 }
 
-// V4.8.4: 低置信度优惠审查队列
-function renderPromotionReview(container) {
-    try {
-        const data = JSON.parse(container.textContent);
-        const items = data.items || [];
-        if (items.length === 0) {
-            container.innerHTML = '<p class="loading">✓ 当前无待审低置信度优惠</p>';
-            return;
-        }
-        let html = `<p class="meta">共 <strong>${esc(data.count)} 条待审</strong>，按时间倒序</p>`;
-        for (const item of items) {
-            const conf = item.confidence || 0;
-            const confLabel = item.confidence_level || 'low';
-            const created = item.created_at ? new Date(item.created_at).toLocaleString('zh-CN') : '?';
-            html += `<div class="pr-card">
-                <div class="pr-row">
-                    <code class="pr-model">${esc(item.provider)}</code>
-                    <span class="pr-display-name">${esc(item.title || '(无标题)')}</span>
-                    <span class="pr-conf conf-${esc(confLabel)}">${esc(conf.toFixed(2))} · ${esc(confLabel)}</span>
-                    <span class="pr-time">${esc(created)}</span>
-                </div>
-                ${item.summary ? `<div class="pr-summary">${esc(item.summary)}</div>` : ''}
-                ${item.url ? `<div class="pr-summary"><a href="${esc(item.url)}" target="_blank">${esc(item.url)}</a></div>` : ''}
-                <div class="pr-actions">
-                    <button class="btn-approve" onclick="approvePromotionReview(${esc(item.id)}, this)">批准入库</button>
-                    <button class="btn-reject" onclick="rejectPromotionReview(${esc(item.id)}, this)">拒绝</button>
-                </div>
-            </div>`;
-        }
-        container.innerHTML = html;
-    } catch (e) {
-        console.error('renderPromotionReview failed:', e);
-        container.innerHTML = '<p class="loading">渲染失败: ' + esc(e.message) + '</p>';
-    }
-}
-
-async function approvePromotionReview(reviewId, btn) {
-    if (!confirm(`确定批准 #${reviewId} 入库? 将写入 Promotion 表`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/promotion-reviews/${reviewId}/approve`, { method: 'POST' });
-        const data = await resp.json();
-        if (resp.ok) {
-            const card = btn.closest('.pr-card');
-            if (card) card.remove();
-        } else {
-            alert('批准失败: ' + (data.detail || resp.statusText));
-        }
-    } catch (e) {
-        alert('网络错误: ' + e.message);
-    }
-}
-
-async function rejectPromotionReview(reviewId, btn) {
-    if (!confirm(`确定拒绝 #${reviewId}? 不入库, 记录保留`)) return;
-    try {
-        const resp = await authFetch(`/dashboard/api/promotion-reviews/${reviewId}/reject`, { method: 'POST' });
-        const data = await resp.json();
-        if (resp.ok) {
-            const card = btn.closest('.pr-card');
-            if (card) card.remove();
-        } else {
-            alert('拒绝失败: ' + (data.detail || resp.statusText));
-        }
-    } catch (e) {
-        alert('网络错误: ' + e.message);
-    }
-}
+// (C2 2027-01-01) 优惠审查卡已并入运维页「待审建议」(source=promotion),
+// 原 renderPromotionReview / approvePromotionReview / rejectPromotionReview 已删除;
+// 后端 /api/promotion-reviews 端点保留。
 
 // Phase 4 E3: 跨源分歧
 async function resolveCrossSource(discrepancyId, btn, ignored) {
@@ -1241,8 +957,11 @@ function renderCrossSource(container) {
 // ③ alert 说明两步流程: 批准只改状态, 「一键应用已批准」才真正改库
 async function approveSuggestion(type, id) {
     const isPrice = (type === 'price');
-    const tip = isPrice
-        ? '批准此价行建议? 批准后立即写价行并刷新路由缓存'
+    const isImmediate = isPrice || type === 'promotion' || type === 'capability';
+    const tip = isImmediate
+        ? (isPrice ? '批准此价行建议? 批准后立即写价行并刷新路由缓存'
+                   : type === 'promotion' ? '批准此优惠审查? 批准后立即入库 promotions 表'
+                   : '批准此能力变更? 批准后立即生效 (仅 tier/create/status 会改库, 其余仅结案归档)')
         : `批准此建议? (来源=${type}, id=${id})\n批准后下次 "一键应用" 会真正改 db`;
     if (!confirm(tip)) return;
     try {
@@ -1255,6 +974,10 @@ async function approveSuggestion(type, id) {
             const d = await resp.json().catch(() => ({}));
             if (isPrice) {
                 alert('已批准并生效 (价行已写)' + (d.cache_refreshed === false ? ' — 路由缓存刷新失败, 请手动刷新' : ''));
+            } else if (type === 'promotion') {
+                alert('已批准并入库 (promotions)');
+            } else if (type === 'capability') {
+                alert(d.applied ? '已批准并生效 (tier 已写入 registry)' : '已批准 (仅结案归档, 未改 ModelRegistry)');
             } else {
                 alert('已批准 (待应用) — 点「一键应用已批准」后才会真正改库');
             }
@@ -1952,8 +1675,9 @@ async function loadSuggestionsList() {
         let approved = 0;
         if (apprResp.ok) {
             // 已批准的不在 pending 列表里 (不可见) — 给一行提示, 否则看不出"一键应用"有没有对象
+            // 只数两步式 (model/group); price/promotion/capability 批准即生效, 不归「一键应用」管
             const ad = await apprResp.json();
-            approved = (ad.items || []).length;
+            approved = (ad.items || []).filter(x => x.apply_mode === 'approve_then_apply').length;
         }
         let html = '';
         if (approved > 0) {
@@ -1965,7 +1689,7 @@ async function loadSuggestionsList() {
             list.innerHTML = html;
             return;
         }
-        const srcLabel = { model: '模型', group: '分组', price: '价行' };
+        const srcLabel = { model: '模型', group: '分组', price: '价行', promotion: '优惠审查', capability: '能力变更' };
         for (const s of items) {
             const conf = (s.confidence == null ? 0 : s.confidence);
             const tag = (srcLabel[s.source] || s.source) + (s.origin ? ' · ' + s.origin : '');
@@ -1974,6 +1698,7 @@ async function loadSuggestionsList() {
             html += '<span class="text-mono" style="font-size:12px;">' + esc(s.title || '—') + '</span>';
             html += '<span class="text-muted" style="font-size:11px;">' + esc(s.change_type || '—') + '</span></div>';
             html += '<div class="text-mono" style="font-size:11px;color:var(--color-warning);">' + esc((s.source === 'model') ? _suggestionChangeText(s) : (s.detail || '—')) + '</div>';
+            if (s.url) html += '<div style="font-size:11px;"><a href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(s.url) + '</a></div>';
             if (s.reason) html += '<div class="text-muted" style="font-size:11px;">' + esc(s.reason) + '</div>';
             html += '<div class="confidence-bar mt-sm"><div class="confidence-fill ' + (conf >= 0.7 ? 'confidence-fill-high' : (conf >= 0.4 ? 'confidence-fill-mid' : 'confidence-fill-low')) + '" style="width:' + (conf * 100) + '%;"></div></div>';
             html += '<div class="flex gap-sm mt-sm">';
@@ -3718,9 +3443,6 @@ async function loadUnpricedCard() {
 function loadRegistryModelsCard() { return loadJsonCard('registry-models-list', '/dashboard/api/registry/models', renderRegistryModels, filterRegistry); }
 function loadRegistryGroupsCard() { return loadJsonCard('registry-groups-list', '/dashboard/api/registry/groups', renderRegistryGroups); }
 function loadPromotionsCard() { return loadJsonCard('promotions-list', '/dashboard/api/promotions', renderPromotions); }
-function loadPromotionReviewsCard() { return loadJsonCard('promotion-review-list', '/dashboard/api/promotion-reviews', renderPromotionReview); }
-function loadPendingReviewCard() { return loadJsonCard('pending-review-list', '/dashboard/api/pending-review', renderPendingReview); }
-function loadPriceSuggestionsCard() { return loadJsonCard('price-suggestions-list', '/dashboard/api/price-suggestions', renderPriceSuggestions); }
 function loadUnroutableCard() { return loadUnroutableModels(); }
 function loadAccountsCard() { loadAccounts(); loadActiveChannels(); }
 // loadWeeklyReportLatest 定义在周报 markdown 渲染区 (带 marked.parse, 此处不重复)
@@ -3890,9 +3612,10 @@ const PAGE_ROUTES = {
     // channels: 渠道状态会随冷却自愈与上下架变动, 保留 30s 轮询;
     // 价格表 / registry 模型/分组/用户 Key/采集源是配置类数据 (仅人为或脚本操作才变, 进页即新),
     // 周报周级生成 — 以上均只在进页时加载一次 (once).
-    // 注意: 情报页三张审批卡必须留在轮询 — 批准/拒绝只做本地 card.remove(), 卡间联动全靠轮询.
+    // 注意: 情报页已无审批卡 (C2 2027-01-01 起待审类统一并入运维页「待审建议」五源卡);
+    // 运维页 loadSuggestionsList 在轮询里, 批准/拒绝后立即重拉.
     channels: { title: '渠道', ms: 30000, loaders: [loadChannelsCard], once: [loadUnpricedCard, loadPricesCard, loadRegistryModelsCard, loadRegistryGroupsCard] },
-    intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadPromotionReviewsCard, loadPendingReviewCard, loadPriceSuggestionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
+    intel:    { title: '情报', ms: 120000, loaders: [loadPromotionsCard, loadUnroutableCard], once: [loadReportsList, loadWeeklyReportLatest] },
     ops:      { title: '运维', ms: 60000, loaders: [loadOpsOverview, loadPendingSummary, loadCooldownEvents, loadJobsHealth, loadSuggestionsList, loadAccountsCard], once: [loadUserKeys, loadSources, renderMetricDefs] },
     // eval: 评测页 = P3 用量回流 + Agent 边界评测 (静态题库评测已下线 V6.24)。
     // 2026-12-18: 改为按需刷新 — 进页/切回拉一次, 不再 20s 常驻轮询 (数据只在

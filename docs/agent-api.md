@@ -54,7 +54,7 @@ python scripts/aimc.py status          # 全部子命令 --help 可查
 | `GET /dashboard/api/usage/cost-trend?days=N` | 成本审计：按天趋势（V6.0） |
 | `GET /dashboard/api/cache/stats?days=N` | prompt cache 命中/节省 |
 | `GET /dashboard/api/suggestions?status=pending` | 待审路由建议（model+group 两源） |
-| `GET /dashboard/api/suggestions/unified?status=pending` | 建议中心三源统合（model+group+price，V6.x 2026-12-31） |
+| `GET /dashboard/api/suggestions/unified?status=pending` | 建议中心五源统合（model+group+price+promotion+capability，V6.x 2026-12-31 / C2 2027-01-01） |
 | `GET /dashboard/api/price-suggestions?status=pending` | 待审价行建议（intel 价格） |
 | `GET /dashboard/api/ops/status` | 统一运维入口：系统总览（调度器/定时器/备份/周报/待处理/观察，V6.x 2027-01-01） |
 | `GET /dashboard/api/ops/jobs` | 统一任务清单（进程内 + systemd timer 只读） |
@@ -79,7 +79,7 @@ python scripts/aimc.py status          # 全部子命令 --help 可查
 | `PUT /dashboard/api/settings/router-score-weights` | 调路由 5 维权重 | 否 |
 | `PUT /dashboard/api/settings/alert` | 调告警阈值 | 否 |
 | `POST /dashboard/api/suggestions/{type}/{id}/approve` / `reject` | 审批路由建议 | ✔ 半自动 |
-| `POST /dashboard/api/suggestions/unified/{source}/{id}/approve` / `reject` | 统一审批（model/group 两步；price 批准即写价行+刷缓存） | ✔ 半自动 |
+| `POST /dashboard/api/suggestions/unified/{source}/{id}/approve` / `reject` | 统一审批（model/group 两步；price/promotion/capability 批准即生效） | ✔ 半自动 |
 | `POST /dashboard/api/suggestions/apply-all` | 应用全部已批准建议 | ✔ 半自动 |
 | `POST /dashboard/api/ops/jobs/{job_id}/run` | 进程内任务立即执行（外部 systemd timer 只读，400） | 否 |
 | `POST /dashboard/api/pending-review/{id}/approve` / `reject` | 能力变更人工确认 | ✔ 半自动 |

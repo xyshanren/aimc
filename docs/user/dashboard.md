@@ -21,11 +21,11 @@ Phase 3 起（2026-09-05）看板为**侧边栏 6 页哈希路由**（概览 / �
 | **渠道** | 渠道 + 价格（搜索过滤） | — |
 | **渠道** | Model Registry + Groups（tier / capabilities / ctx） | — |
 | **情报** | 优惠情报（已过滤低置信度垃圾条目） | §7 |
-| **情报** | 优惠审查（低置信度人工确认） / 待确认能力变更 / 周报 | §7 |
+| **情报** | 发现但不可路由 / 周报（原优惠审查 / 待确认能力变更 / 待确认价行建议三卡已并入运维页「待审建议」） | §7 |
 | **运维** | 数据新鲜度 | §3 |
 | **运维** | 🔴 待处理（余额不足 / Key 失效 / 智能探活状态 — 一键人工干预，V4.9） | §9 |
 | **运维** | 24h 瞬时冷却记录（V6.3.1，自愈型抖动留痕） | — |
-| **运维** | 待审建议（方案A 模型分组建议） | §1 |
+| **运维** | 待审建议（五源统一：model / group / price / promotion / capability，C2 2027-01-01） | §1 |
 | **运维** | 账号管理（渠道账号增删 / 过期扫描 / 限额预警并入本卡） | §7 |
 | **运维** | Key 管理（V4.8 多用户） | §6 |
 | **运维** | 采集源管理（V4.8.3） | §8 |
@@ -33,22 +33,33 @@ Phase 3 起（2026-09-05）看板为**侧边栏 6 页哈希路由**（概览 / �
 
 ---
 
-## §1 模型分组建议（方案 A）
+## §1 待审建议（五源统一建议中心，C2 2027-01-01）
 
-**位置**：运维页「待审建议」卡
+**位置**：运维页「待审建议」卡（读 `GET /dashboard/api/suggestions/unified`）
+
+**五源**（每条带来源标签 + origin）：
+- `model` / `group` — 方案A 模型分组建议（两步：批准 → 「一键应用已批准」才改库）
+- `price` — intel 待确认价行建议（**批准即生效**：写价行 + 刷该渠道路由缓存）
+- `promotion` — 低置信度优惠审查（**批准即生效**：入 promotions 表；拒绝仅留底）
+- `capability` — AI 推断的待确认能力变更（**批准即生效**：tier/create/status 会改库并刷路由缓存，
+  其余字段仅结案归档）
 
 **显示**：
-- 卡头数字 = 待审条数
-- 列表每条：model / 变更类型（tier_change / add_to_group / remove_from_group）/ 变更内容
+- 卡头数字 = 待审条数（顶栏 badge 同源）
+- 列表每条：来源 / 标题 / 变更类型 / 变更内容
   （`当前 → 建议`；入组、移出组显示目标组）/ 理由 / 置信度
 - 已批准但还没应用的建议不在待审列表里，卡片顶部会提示「另有 N 条已批准待应用」
+  （只数两步式的 model/group；立即生效的三源不参与「一键应用」）
 
 **操作**：
-1. 看理由 → 点 "批准" 或 "拒绝"（批准只改状态，不动库）
+1. 看理由 → 点 "批准" 或 "拒绝"（model/group 批准只改状态，不动库；其余三源批准立即生效）
 2. 已批的建议 → 点 "一键应用已批准" 才真正改库（tier / 组成员），改完立即刷新路由缓存
 3. 结果弹窗里的 `未应用 (保持已批准)` = 后端什么都没改（组已不存在 / 模型已不是该组成员），
    这类建议保持"已批准"等人工处理（2026-12-09 修复：此前会被误标成"已应用"，成员没出组，
    下轮周建议又生成同一条）
+
+> 情报页原「优惠审查 / 待确认能力变更 / 待确认价行建议」三张审批卡已撤（避免双入口），
+> 原端点 `/api/promotion-reviews*`、`/api/pending-review*`、`/api/price-suggestions*` 保留。
 
 **调参**：见 [operations.md §建议系统](operations.md#建议系统)。
 
@@ -147,18 +158,15 @@ AIMC 自动注入 cache 标记（见 [usage.md §7](usage.md)），无需客户�
 
 **API**：`GET /dashboard/api/keys`、`POST /dashboard/api/keys`、`POST /dashboard/api/keys/<id>/revoke`。
 
-## §7 账号管理 / 待确认能力变更 / 优惠情报
+## §7 账号管理 / 能力变更（已并入待审建议） / 优惠情报
 
 **账号管理**：渠道账号增删、key 轮换、过期扫描（折叠卡片）。
 - 加账号的 provider 下拉 = 已有渠道 + 渠道目录未建渠道（标"新渠道"）——选新渠道
   提交时自动建渠道 + 价格行 + 限流配额 + 模型组种子（与初始化配置页同一条龙）
 
-**待确认能力变更**：AI 从厂商页面推断的模型能力变化（tier / capabilities / context 等），
-置信度分高/中/低（绿/黄/红），人工「批准」后写入 registry 并同步模型组。
-字段值是 JSON 时按 key=value 格式化展示（2026-08-21 起）。
-- 变更类型用中文标签显示（新模型入库 / 元信息变更 / 档位调整 / 状态变更 / 显示名变更 /
-  上下文长度 / 多模态变更），鼠标悬停可见原始值（2026-08-21 起）。
-- 条目旁附模型显示名（如 `kimi-k2.7-code (Kimi K2.7 Code)`），便于判断是否该批准。
+**待确认能力变更**（C2 2027-01-01 起并入运维页「待审建议」`source=capability`）：
+AI 从厂商页面推断的模型能力变化（tier / capabilities / context 等），人工「批准」后
+tier/create/status 会写入 registry 并同步模型组，其余字段仅结案归档（`GET /api/pending-review` 端点保留）。
 
 **Model Registry + Groups（渠道页，V6.17 增强可编辑）**：
 - 全新部署配完渠道后模型组会自动种子（按目录 tier 入组），不必手动跑 seed 脚本；
@@ -216,7 +224,8 @@ AIMC 自动注入 cache 标记（见 [usage.md §7](usage.md)），无需客户�
 - `POST /api/cache/refresh` — 立即刷新路由缓存（不等 TTL）
 - `GET /dashboard/api/cache/stats?days=7` — cache 节省
 - `GET /dashboard/api/data-freshness` — job 健康度
-- `GET /dashboard/api/suggestions?status=pending` — 待审建议
+- `GET /dashboard/api/suggestions?status=pending` — 待审路由建议（model+group 两源）
+- `GET /dashboard/api/suggestions/unified?status=pending` — 建议中心五源统合（model/group/price/promotion/capability，C2）
 - `GET /dashboard/api/stats/per-user?days=7` — 按调用方用量 + key 明细（成本审计按用户 tab 数据源之一）
 - `GET /dashboard/api/usage/cost-by-model?days=7` — 按模型成本审计（V6.0）
 - `GET /dashboard/api/usage/cost-by-group?days=7` — 按分组成本审计（V6.0）

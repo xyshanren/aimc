@@ -298,7 +298,7 @@ POST /v1/embeddings, POST /v1/rerank
 | `api/channels.py` | 渠道 / 价格 / registry（`/api/channels*`、`/api/prices`、`/api/registry/*`） |
 | `api/usage.py` | 用量 / 成本 / 请求日志（`/api/usage/*`、`/api/requests*`、`/api/cache/stats`、`/api/data-freshness`、`/api/stats/*`） |
 | `api/accounts.py` | 账号 / 冷却 / 待处理（`/api/accounts*`、`/api/cooldown*`、`/api/pending-summary`） |
-| `api/suggestions.py` | 建议中心 / 价行建议（`/api/suggestions*`、`/api/price-suggestions*`） |
+| `api/suggestions.py` | 建议中心五源统一入口（`/api/suggestions/unified*`，C2：model/group/price/promotion/capability）+ 旧端点（`/api/suggestions*`、`/api/price-suggestions*`） |
 | `api/intel.py` | 情报 / 采集源 / 优惠审查 / 周报（`/api/promotions*`、`/api/sources*`、`/api/pending-review*`、`/api/promotion-reviews*`、`/api/reports*`、`/api/cross-source/*`、`/api/ops/auto-join-metrics`） |
 | `api/keys.py` | 用户 Key（`/api/keys*`） |
 | `api/settings.py` | 设置 / 缓存刷新 / 任务健康（`/api/settings/*`、`/api/cache/refresh`、`/api/jobs/health`） |
