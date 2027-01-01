@@ -287,7 +287,9 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
   `job 41 = healthy 40 + warning 1` 已闭合），而是 `cooldown_manager.snapshot()` 中
   `needs_human=True` 且未 manual_disabled 的**账号数**（余额不足 / Key 失效 / 模型不支持，
   详见下方「待处理」卡）。前端 chip 改名「需人工账号 N」+ tooltip，并加 `| 账号:` 分组标签
-  与调度任务健康 chip 分开；「冷却中」同理改「冷却中账号 N」。
+  与调度任务健康 chip 分开；「冷却中」同理改「冷却中账号 N」。账号分组**恒显**（0 也显示、仅不高亮）——
+  首次上线时为 0 时整组消失被误认为功能缺失；另注：cooldown 状态为内存态，重启清零（20:14 重启后
+  needs_human 1→0），不是 chip 丢失。
 - 「调度任务明细」降噪：列表只列需关注任务（失败中 / 过期 / 注意 / 从未成功），健康任务折叠进
   `<details>`「其余 N 个健康任务」；无异常时显示 ✓ 一行。摘要环图 / 内联计数保持全量口径。
 - 文档：`dashboard.md §3` 同步；测试 `tests/test_dashboard_ui_layout.py` 补第 8 项。

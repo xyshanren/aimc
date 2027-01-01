@@ -102,3 +102,5 @@ def test_jobs_health_list_only_attention():
     ov = ov[:ov.index("\n}\n") + 3]
     assert "需人工账号" in ov and "冷却中账号" in ov
     assert "| 账号:" in ov
+    # 账号分组恒显 (0 也显示, 仅不高亮)
+    assert "counts.needs_human || 0" in ov and "counts.cooldown || 0" in ov

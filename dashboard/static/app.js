@@ -3929,16 +3929,16 @@ async function loadOpsOverview() {
         if (h.warning) chips.push('<span class="badge badge-warn">warning ' + h.warning + '</span>');
         if (h.stale) chips.push('<span class="badge badge-danger">stale ' + h.stale + '</span>');
         if (h.unknown) chips.push('<span class="badge">unknown ' + h.unknown + '</span>');
-        // 账号级待处理 (cooldown 状态机) 与上方调度任务健康不是同一口径 — 分组加标签避免误读
-        const acctChips = [];
-        if (counts.needs_human) acctChips.push('<span class="badge badge-danger" title="账号级需人工干预: 余额不足 / Key 失效 / 模型不支持 (不含人工禁用), 详见下方「待处理」卡">需人工账号 ' + counts.needs_human + '</span>');
-        if (counts.cooldown) acctChips.push('<span class="badge badge-warn" title="自愈冷却中的账号数 (非人工干预)">冷却中账号 ' + counts.cooldown + '</span>');
+        // 账号级待处理 (cooldown 状态机) 与上方调度任务健康不是同一口径 — 分组加标签避免误读;
+        // 恒显 (0 也显示, 仅不高亮) — 此前为 0 时整组消失, 易被当成功能丢了
+        const acctChips = [
+            '<span class="badge' + (counts.needs_human ? ' badge-danger' : '') + '" title="账号级需人工干预: 余额不足 / Key 失效 / 模型不支持 (不含人工禁用), 详见下方「待处理」卡">需人工账号 ' + (counts.needs_human || 0) + '</span>',
+            '<span class="badge' + (counts.cooldown ? ' badge-warn' : '') + '" title="自愈冷却中的账号数 (非人工干预)">冷却中账号 ' + (counts.cooldown || 0) + '</span>',
+        ];
         let html = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">'
             + chips.join('')
-            + (acctChips.length
-                ? '<span style="color:var(--text-muted);font-size:11px;line-height:22px;margin-left:6px;">| 账号:</span>'
-                    + acctChips.join('')
-                : '')
+            + '<span style="color:var(--text-muted);font-size:11px;line-height:22px;margin-left:6px;">| 账号:</span>'
+            + acctChips.join('')
             + '</div>';
 
         html += '<div style="font-weight:600;font-size:12px;margin:8px 0 2px;">外部定时器 (systemd · 只读)</div>';
