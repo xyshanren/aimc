@@ -236,9 +236,9 @@ C3 channel quirks 收敛 → C4 配置收敛 → C5 观察卡归入运维总览�
 
 - 优先级核实（以代码为准，非评估稿原措辞）：**`settings_runtime[DB] > 环境变量 > .env > 代码默认值`**
   （消费方读 runtime override 优先、缺失回落 `Settings`；`Settings` 内部 env > .env > 默认）。
-- `db/settings_registry.py`（新）：`RUNTIME_KEYS` 11 键登记表（label / default / consumer /
-  writable）；`WRITABLE_RUNTIME_KEYS`（7 键）成为 `dashboard/api/common.py::ALLOWED_RUNTIME_KEYS`
-  单一事实源；`unknown_keys()` / `precedence()` helper。
+- `db/settings_registry.py`（新）：`RUNTIME_KEYS` 12 键登记表（label / default / consumer /
+  writable，含生产已有的只写计数键 `no_active_alert_counts`）；`WRITABLE_RUNTIME_KEYS`（7 键）
+  成为 `dashboard/api/common.py::ALLOWED_RUNTIME_KEYS` 单一事实源；`unknown_keys()` / `precedence()` helper。
 - `dashboard/ops.py`：`/api/ops/status` 新增 `config` 块（precedence / runtime_keys / overrides
   只回显 value_len / unknown_keys 漂移）。
 - 调度周期核对：核心 15 job 由 `job_registry.core_specs()` 声明（`route_refresh_interval` /

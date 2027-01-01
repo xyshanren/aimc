@@ -78,6 +78,10 @@ RUNTIME_KEYS: dict[str, RuntimeKey] = {
             "onboarding_done", "初始化引导完成标记",
             "未完成", "dashboard/onboarding.py", False,
         ),
+        RuntimeKey(
+            "no_active_alert_counts", "no_active 告警抑制计数 (只写)",
+            "(运行计数, 非配置)", "intelligence/v44_alerts.py", False,
+        ),
     )
 }
 

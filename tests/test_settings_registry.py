@@ -45,7 +45,7 @@ def test_registry_entries_complete():
         "alert_channel", "bark_key", "bark_server", "serverchan_key",
         "feishu_webhook_url", "price_alert_threshold", "router_score_weights",
         "embeddings_usage_caps", "intel_prescreen", "intel_prescreen_stats",
-        "onboarding_done",
+        "onboarding_done", "no_active_alert_counts",
     }
     assert set(RUNTIME_KEYS) == expected
     for key, meta in RUNTIME_KEYS.items():

@@ -37,6 +37,7 @@ settings_runtime[key]  (DB 表 settings_runtime, 无需重启)
 | `intel_prescreen` | 情报预筛开关/阈值 (JSON) | 默认关 `{enabled:false}` | `intelligence/prescreen.py` | ✘（脚本写） |
 | `intel_prescreen_stats` | 情报预筛运行统计 | （只写，非配置） | `intelligence/prescreen.py` | ✘ |
 | `onboarding_done` | 初始化引导完成标记 | 未完成 | `dashboard/onboarding.py` | ✘ |
+| `no_active_alert_counts` | no_active 告警抑制计数 | （只写，非配置） | `intelligence/v44_alerts.py` | ✘ |
 
 - `dashboard 可写` = `writable=True` → 自动进入 `ALLOWED_RUNTIME_KEYS`
   （`dashboard/api/common.py`，`PUT /api/settings/runtime` 白名单）。
