@@ -23,6 +23,9 @@
 │  │ middleware.py 请求日志 + 多 key 鉴权 + dashboard token   │ │
 │  │ routes.py     /v1/chat/completions 重试主循环 + /v1/models│ │
 │  │ embeddings.py /v1/embeddings + /v1/rerank 直通           │ │
+│  │ systemone.py  /v1/systemone + /v1/decisions 决策直通     │ │
+│  │               (sensenova-decision, 2026-12-31)           │ │
+│  │ routing_features.py 离线路由特征/缓存 (P3-3, 未接路由)   │ │
 │  │ proxy.py      上游透传 (body 改写/cache 注入/drop_params/ │ │
 │  │               用量落库/cooldown/告警)                    │ │
 │  │ channel_quirks.py 渠道怪癖注册表 (C3: 清洗/参数/头/base_url)│ │
@@ -39,11 +42,17 @@
 │               common / pages / channels / usage / accounts /  │
 │               suggestions / intel / keys / settings / eval    │
 │  routes.py    聚合入口 (router + 旧导入名 re-export, 兼容)     │
+│  ops.py       统一运维入口 (A: /api/ops/status·jobs·backups·  │
+│               unroutable·jobs/{id}/run)                       │
+│  suggestions_unified.py  五源建议中心 (C2)                    │
 │  static/      index.html + app.js + style.css (零框架, 6 页)  │
 ├──────────────────────────────────────────────────────────────┤
 │  情报层  intelligence/ (同进程, APScheduler)                  │
-│  scheduler.py 44 个 job (32 batch_crawl + 12 固定; 10-12 起   │
+│  scheduler.py 41 个 job (26 batch_crawl + 15 核心; 10-12 起   │
 │               26 个 Playwright 促销源按行禁用) + job_health    │
+│  job_registry.py  核心 job 声明式注册表 (B) + 3 个 systemd     │
+│               timer 元数据 (ops 外部任务同一事实源)            │
+│  prescreen.py  情报预筛开关 (P3-1, 默认关/fail-open)          │
 │  sources/     37 个采集源 (5 类型) + fetcher (Playwright/httpx)│
 │  differ/healer/parser/extractor/content_guard  采集→变化→修复 │
 │  model_sync/pricing_sync/pricing_writer/benchmark_aggregator  │
@@ -62,8 +71,9 @@
    SQLite (WAL, 单文件)  data/aimc.db
 ```
 
-注：周报生成/推送由独立 systemd timer（`aimc-weekly-report.timer`，周一 09:00）承担，
-不在主进程 job 列表内。
+注：进程外有 3 个 AIMC 专属 systemd timer（`aimc-backup.timer` 每日 03:30 / `aimc-ops-guard.timer`
+每日 09:00 / `aimc-weekly-report-system.timer` 周一 09:00），不在主进程 job 列表内；元数据登记在
+`intelligence/job_registry.py::EXTERNAL_SPECS`，由 `/api/ops/jobs` 只读展示（不可触发）。
 
 ## 2. 关键数据流：一次 chat completion 请求
 
@@ -278,23 +288,17 @@ POST /v1/embeddings, POST /v1/rerank
 ### `intelligence/scheduler.py` — 定时任务
 
 ```
-42 个 APScheduler job (AsyncIOScheduler + SQLAlchemyJobStore → apscheduler_jobs 表):
-├── batch_crawl_{provider}_{interval} (动态, 当前 30 个): 按 (provider, poll_interval) 分组
+41 个 APScheduler job (AsyncIOScheduler + SQLAlchemyJobStore → apscheduler_jobs 表):
+├── batch_crawl_{provider}_{interval} (动态, 当前 26 个): 按 (provider, poll_interval) 分组
 │   (V4.8.3 修复旧 min(interval) 批量导致 model_list 源被拉高频;
 │    默认间隔: web_page 30min / announcement 1h / price_aggregator 12h /
 │    model_list 1d / benchmark 1w; 连续无变化自适应降频 4x/8x)
-├── refresh_route_cache (1): 刷新路由缓存
-├── check_key_rotation (1): 每天检查 key 轮换
-├── cross_source_detection (1): 每天跨源交叉验证
-├── monthly_official_audit (1): 每月 1 号官方源审查
-├── weekly_suggest_changes (1): 周一 09:00 跑 suggest_changes [方案A, 见结合诊断 §C]
-├── v44_alerts_check (1): 每 6 小时跑 V4.4 告警 (配额/账号/成本)
-├── channel_health_probe (1): 每 60s 智能探活 [V4.9, 见结合诊断 §B]
-├── cooldown_cleanup (1): 每 5min 清理过期 cooldown entry [V4.9]
-├── account_health_log_cleanup (1): 每天凌晨 3 点删 N 天前探活日志 [V4.9.1]
-├── promotion_cleanup (1): 每天 04:20 优惠情报过期清理 [2026-09-05]
-├── transcript_log_cleanup (1): 每 6 小时清理超期请求转录 [V4.9.3]
-└── intel_blindspot_audit (1): 每 6h 情报系统失明审计 [A-2, 2026-09-08]
+└── 15 个核心 job (B 2027-01-01 起声明式注册在 intelligence/job_registry.py::core_specs()，
+    start_scheduler() 遍历注册表注册；加任务=加一条 JobSpec):
+    refresh_route_cache / channel_health_probe / quota_recovery_probe / cooldown_cleanup /
+    check_key_rotation / balance_sync / cross_source_detection / intel_blindspot_audit /
+    monthly_official_audit / promotion_cleanup / account_health_log_cleanup /
+    transcript_log_cleanup / weekly_suggest_changes / weekly_usage_feedback / v44_alerts_check
 
 每个 job 完成后:
 ├── EVENT_JOB_EXECUTED / EVENT_JOB_ERROR 事件

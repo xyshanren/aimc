@@ -22,7 +22,7 @@ Phase 3 起（2026-09-05）看板为**侧边栏 6 页哈希路由**（概览 / �
 | **渠道** | Model Registry + Groups（tier / capabilities / ctx） | — |
 | **情报** | 优惠情报（已过滤低置信度垃圾条目） | §7 |
 | **情报** | 周报（每周一 09:00 生成 + 飞书推送；markdown 美化渲染。原「待审项」提示卡已撤、原「发现但不可路由」已迁运维页） | §7 |
-| **运维** | 系统总览（调度器 / 外部 systemd timer 只读 / 备份 / 周报+推送状态 / 配置 runtime override / 待处理 / 不可路由摘要；卡内折叠「调度任务明细」——原「数据新鲜度」「调度任务健康」已并入；标题不显示版本号） | §3 |
+| **运维** | 系统总览（调度器 / 外部 systemd timer 只读 / 备份 / 周报+推送状态 / 配置 runtime override / 待处理 / 不可路由摘要；顶部 chip 分两组：调度任务健康（job / healthy / warning / stale / unknown）与 `\| 账号:` 分组（需人工账号 N / 冷却中账号 N，账号口径、0 也恒显仅不高亮）；卡内折叠「调度任务明细」——原「数据新鲜度」「调度任务健康」已并入；标题不显示版本号） | §3 |
 | **运维** | 发现但不可路由（三态 A/B/C，路由健康视图；2027-01-01 从情报页迁入） | — |
 | **运维** | 🔴 待处理（余额不足 / Key 失效 / 智能探活状态 — 一键人工干预，V4.9） | §9 |
 | **运维** | 24h 瞬时冷却记录（V6.3.1，自愈型抖动留痕） | — |
@@ -90,15 +90,18 @@ AIMC 自动注入 cache 标记（见 [usage.md §7](usage.md)），无需客户�
 **显示**：每个 apscheduler job 的 `last_success_at` 距今多久（默认只列需关注任务：失败中 / 过期 / 注意 /
 从未成功；健康任务折叠在「其余 N 个健康任务」里。摘要行的 healthy 计数始终是全量口径）
 
-**健康度颜色**：
-- � healthy：< 1 天
-- 🟡 warning：1-3 天
-- 🔴 stale：> 3 天
+**健康度颜色**（周期感知，`db/job_health_ops.classify_health`，与 `/api/jobs/health` / 系统总览同口径）：
+- 🟢 healthy：距上次成功 ≤ 1.5× 周期（周期未知的高频 job 回落 < 1 天）
+- 🟡 warning：1.5× ~ 4× 周期（周期未知：1–3 天）
+- 🔴 stale：> 4× 周期（周期未知：> 3 天）
 - ⚪ unknown：从没跑过
 
+（周期 = `batch_crawl_*_<秒>` 的秒数 / `weekly_*` 7 天 / `monthly_*` 30 天；其余 job 无周期走固定阈值。
+注：部署重启后 interval 触发会重锚到「重启时刻 + 周期」，日级 job 可能短暂 warning，次日自愈。）
+
 **怎么用**：
-- � = 该 job 失败了，看 `journalctl --user -u aimc -n 50` 查原因
-- 🟡 = 该 job 超过 1 天没成功（数据可能过期；注意部分 job 如
+- 🔴 = 该 job 失败了，看 `journalctl -u aimc -n 50` 查原因（系统级 unit）
+- 🟡 = 该 job 超过 1.5 个周期没成功（数据可能过期；注意部分 job 如
   batch_crawl_siliconflow_43200 调度间隔长，偶尔 warning 是正常的）
 - job 列表含 batch_crawl_<provider>_<interval>（V4.8.3 按 provider × 轮询间隔分组）
   + refresh_route_cache + check_key_rotation +
